@@ -23,6 +23,7 @@ Use `just --list` to discover supported tasks. If Rust tooling is unavailable, e
 - `just build`: build the workspace with all features.
 - `just test`: run unit and integration tests.
 - `just lint`: check formatting and run Clippy with warnings denied.
+- `just clean`: delete build artifacts for the main and fuzz workspaces.
 - `just check`: run the full build, lint, test, and doctest suite.
 - `just shrike -- <args>`: run the CLI locally.
 - `just fuzz 30`: fuzz each target for 30 seconds.

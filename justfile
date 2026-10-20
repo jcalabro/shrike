@@ -6,6 +6,11 @@ default: lint test
 # Run all checks (build + lint + tests + doctests)
 check: build lint test test-docs
 
+# Delete build artifacts for the main and fuzz workspaces (keeps fuzz corpora)
+clean:
+    cargo clean
+    cargo clean --manifest-path fuzz/Cargo.toml
+
 # Start the local nix development environment
 dev:
     nix --extra-experimental-features "nix-command flakes" develop
