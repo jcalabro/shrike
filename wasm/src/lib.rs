@@ -26,6 +26,7 @@ pub fn validate_syntax(kind: &str, value: &str) -> Result<String, JsValue> {
         "at-uri" | "aturi" => shrike::AtUri::try_from(value).map(|value| value.to_string()),
         "record-key" | "rkey" => shrike::RecordKey::try_from(value).map(|value| value.to_string()),
         "tid" => shrike::Tid::try_from(value).map(|value| value.to_string()),
+        "space-ref" | "spaceref" => shrike::SpaceRef::parse(value).map(|value| value.to_string()),
         other => return Err(js_error(format!("unknown syntax kind: {other}"))),
     };
     canonical.map_err(js_error)
@@ -41,7 +42,7 @@ pub fn parse_did(value: &str) -> Result<JsValue, JsValue> {
     }))
 }
 
-/// Parse an AT URI into its components.
+/// Parse an AT URI into its components (including space URI fields).
 #[wasm_bindgen(js_name = parseAtUri)]
 pub fn parse_at_uri(value: &str) -> Result<JsValue, JsValue> {
     let uri = shrike::AtUri::try_from(value).map_err(js_error)?;
@@ -50,7 +51,108 @@ pub fn parse_at_uri(value: &str) -> Result<JsValue, JsValue> {
         "collection": uri.collection(),
         "rkey": uri.rkey(),
         "fragment": uri.fragment(),
+        "isSpace": uri.is_space(),
+        "isSpaceRef": uri.is_space_ref(),
+        "spaceDid": uri.space_did(),
+        "spaceType": uri.space_type(),
+        "spaceKey": uri.space_key(),
+        "authorDid": uri.author_did(),
     }))
+}
+
+/// Parse an ATProto SpaceRef (`at:space/<did>/<spaceType>/<spaceKey>`).
+#[wasm_bindgen(js_name = parseSpaceRef)]
+pub fn parse_space_ref(value: &str) -> Result<JsValue, JsValue> {
+    use serde::Serialize;
+    let sr = shrike::SpaceRef::parse(value).map_err(js_error)?;
+    serde_json::json!({
+        "spaceDid": sr.space_did(),
+        "spaceType": sr.space_type(),
+        "spaceKey": sr.space_key(),
+        "canonical": sr.as_str(),
+    })
+    .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+    .map_err(js_error)
+}
+
+/// Parse an OAuth `space:` permission scope string.
+#[wasm_bindgen(js_name = parseSpaceScope)]
+pub fn parse_space_scope(value: &str) -> Result<JsValue, JsValue> {
+    use serde::Serialize;
+    let perm: shrike::oauth::scopes::SpacePermission = value.parse().map_err(js_error)?;
+    serde_json::json!({
+        "spaceType": perm.space_type(),
+        "authority": perm.authority().as_str(),
+        "skey": perm.skey(),
+        "collection": perm.collection(),
+        "action": perm.action().iter().map(|a| a.as_str()).collect::<Vec<_>>(),
+        "manage": perm.manage().map(|ms| ms.iter().map(|m| m.as_str()).collect::<Vec<_>>()),
+        "canonical": perm.to_string(),
+    })
+    .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+    .map_err(js_error)
+}
+
+/// Homomorphic LtHash set-hash accumulator for ATProto Space repositories.
+#[wasm_bindgen(js_name = LtHash)]
+pub struct WasmLtHash {
+    inner: shrike::space::LtHash,
+}
+
+#[wasm_bindgen(js_class = LtHash)]
+impl WasmLtHash {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> WasmLtHash {
+        WasmLtHash {
+            inner: shrike::space::LtHash::new(),
+        }
+    }
+
+    /// Add a record `(collection, rkey, cid)` to the set hash.
+    pub fn add(&mut self, collection: &str, rkey: &str, cid: &str) -> Result<(), JsValue> {
+        let col = shrike::Nsid::try_from(collection).map_err(js_error)?;
+        let rk = shrike::RecordKey::try_from(rkey).map_err(js_error)?;
+        let cid: shrike::Cid = cid.parse().map_err(js_error)?;
+        self.inner.add(&col, &rk, &cid);
+        Ok(())
+    }
+
+    /// Remove a record `(collection, rkey, cid)` from the set hash.
+    pub fn remove(&mut self, collection: &str, rkey: &str, cid: &str) -> Result<(), JsValue> {
+        let col = shrike::Nsid::try_from(collection).map_err(js_error)?;
+        let rk = shrike::RecordKey::try_from(rkey).map_err(js_error)?;
+        let cid: shrike::Cid = cid.parse().map_err(js_error)?;
+        self.inner.remove(&col, &rk, &cid);
+        Ok(())
+    }
+
+    /// Add arbitrary raw bytes to the set hash.
+    #[wasm_bindgen(js_name = addBytes)]
+    pub fn add_bytes(&mut self, bytes: &[u8]) {
+        self.inner.add_bytes(bytes);
+    }
+
+    /// Remove arbitrary raw bytes from the set hash.
+    #[wasm_bindgen(js_name = removeBytes)]
+    pub fn remove_bytes(&mut self, bytes: &[u8]) {
+        self.inner.remove_bytes(bytes);
+    }
+
+    /// Return the 32-byte SHA-256 digest of the current LtHash state.
+    pub fn digest(&self) -> Vec<u8> {
+        self.inner.digest().to_vec()
+    }
+
+    /// Return the 2048-byte raw LtHash state.
+    pub fn state(&self) -> Vec<u8> {
+        self.inner.state().to_vec()
+    }
+}
+
+impl Default for WasmLtHash {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Parse an NSID into its authority and name.
@@ -1389,5 +1491,47 @@ mod tests {
         assert_eq!(pages.as_f64(), Some(0.0), "pages starts at zero");
 
         sub.close();
+    }
+
+    #[wasm_bindgen_test]
+    #[cfg(all(target_family = "wasm", target_os = "unknown"))]
+    fn space_wasm_bindings_work() {
+        let sr =
+            parse_space_ref("at:space/did:plc:alice00000000000000000000/org.example.forum/self")
+                .expect("valid space ref");
+        assert_eq!(
+            js_sys::Reflect::get(&sr, &"spaceKey".into())
+                .unwrap()
+                .as_string()
+                .as_deref(),
+            Some("self")
+        );
+
+        let uri = parse_at_uri(
+            "at:space/did:plc:alice00000000000000000000/org.example.forum/self/did:plc:bob0000000000000000000000/org.example.post/3jui7kd54zh2y",
+        )
+        .expect("valid 6-seg space URI");
+        let uri_json: serde_json::Value = serde_wasm_bindgen::from_value(uri).unwrap();
+        assert_eq!(uri_json["isSpace"], true);
+        assert_eq!(uri_json["authorDid"], "did:plc:bob0000000000000000000000");
+
+        let scope = parse_space_scope("space:org.example.forum?authority=*&action=read")
+            .expect("valid space scope");
+        assert_eq!(
+            js_sys::Reflect::get(&scope, &"canonical".into())
+                .unwrap()
+                .as_string()
+                .as_deref(),
+            Some("space:org.example.forum?authority=*&action=read")
+        );
+
+        let mut h = WasmLtHash::new();
+        h.add_bytes(b"one");
+        h.add_bytes(b"two");
+        assert_eq!(h.digest().len(), 32);
+        assert_eq!(h.state().len(), 2048);
+        h.remove_bytes(b"one");
+        h.remove_bytes(b"two");
+        assert!(h.state().iter().all(|&b| b == 0));
     }
 }

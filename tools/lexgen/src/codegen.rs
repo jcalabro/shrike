@@ -346,7 +346,7 @@ mod tests {
     fn gen_space_and_permission_set_defs() {
         let space_json = r#"{
             "lexicon": 1,
-            "id": "org.example.forum",
+            "id": "org.example.space.forum",
             "defs": {
                 "main": {
                     "type": "space",
@@ -357,7 +357,7 @@ mod tests {
         }"#;
         let ps_json = r#"{
             "lexicon": 1,
-            "id": "org.example.forumAccess",
+            "id": "org.example.space.forumAccess",
             "defs": {
                 "main": {
                     "type": "permission-set",
@@ -378,15 +378,22 @@ mod tests {
             }],
         };
         let files = generate(&cfg, &schemas).unwrap();
-        let space_code = &files["src/api/org/example/forum.rs"];
+        let space_code = &files["src/api/org/example/space_forum.rs"];
         assert!(
-            space_code.contains("pub const FORUM: &str = \"org.example.forum\";"),
+            space_code.contains("pub const NSID_SPACE_FORUM: &str = \"org.example.space.forum\";"),
             "{space_code}"
         );
-        assert!(space_code.contains("pub const FORUM_COLLECTIONS: &[&str] = &[\"org.example.post\", \"org.example.reply\"];"), "{space_code}");
-        let ps_code = &files["src/api/org/example/forum_access.rs"];
         assert!(
-            ps_code.contains("pub const FORUM_ACCESS: &str = \"org.example.forumAccess\";"),
+            space_code.contains(
+                "pub const NSID_SPACE_FORUM_COLLECTIONS: &[&str] = &[\"org.example.post\", \"org.example.reply\"];"
+            ),
+            "{space_code}"
+        );
+        let ps_code = &files["src/api/org/example/space_forum_access.rs"];
+        assert!(
+            ps_code.contains(
+                "pub const NSID_SPACE_FORUMACCESS: &str = \"org.example.space.forumAccess\";"
+            ),
             "{ps_code}"
         );
     }

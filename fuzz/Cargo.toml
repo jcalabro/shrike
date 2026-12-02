@@ -19,13 +19,15 @@ bumpalo = "3"
 # The pure-Rust oracle for `k256_backends_differential` (already in the tree).
 k256 = { version = "0.13", features = ["ecdsa"] }
 sha2 = { version = "0.11", default-features = false }
+tokio = { version = "1", features = ["rt"] }
+async-trait = "0.1"
 
 [dependencies.shrike]
 path = ".."
 features = [
-    "syntax", "cbor", "mst", "car", "repo", "crypto",
+    "syntax", "cbor", "mst", "car", "star", "repo", "crypto",
     "lexicon", "streaming", "sync", "labeling", "jetstream",
-    "service-auth", "xrpc-server", "oauth", "secp256k1",
+    "service-auth", "xrpc-server", "oauth", "space", "secp256k1",
 ]
 
 # Seed-corpus generator (a normal binary, not a fuzz target).
@@ -296,6 +298,70 @@ bench = false
 [[bin]]
 name = "k256_backends_differential"
 path = "fuzz_targets/k256_backends_differential.rs"
+test = false
+doc = false
+bench = false
+
+# --- Spaces & STAR ---
+[[bin]]
+name = "space_ref"
+path = "fuzz_targets/space_ref.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "space_aturi"
+path = "fuzz_targets/space_aturi.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "star_read"
+path = "fuzz_targets/star_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "space_repo_star"
+path = "fuzz_targets/space_repo_star.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "space_meta_star"
+path = "fuzz_targets/space_meta_star.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "space_sf"
+path = "fuzz_targets/space_sf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "space_httpsig"
+path = "fuzz_targets/space_httpsig.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "space_scope"
+path = "fuzz_targets/space_scope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "space_jwt"
+path = "fuzz_targets/space_jwt.rs"
 test = false
 doc = false
 bench = false

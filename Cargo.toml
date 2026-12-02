@@ -401,3 +401,8 @@ required-features = ["repo", "streaming"]
 name = "crypto_benchmarks"
 harness = false
 required-features = ["crypto"]
+
+[[bench]]
+name = "space_benchmarks"
+harness = false
+required-features = ["space"]
