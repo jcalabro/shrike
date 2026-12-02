@@ -216,15 +216,50 @@ impl Cid {
 /// Base32 of 36 CID bytes = ceil(36 * 8 / 5) = 58 characters.
 const CID_BASE32_LEN: usize = 58;
 
+/// RFC 4648 lowercase base32 alphabet.
+const BASE32_LOWER_ENC: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+
+/// RFC 4648 lowercase base32 decode table: maps ASCII byte -> 0..31, or 0xff if invalid.
+const BASE32_LOWER_DEC: [u8; 256] = {
+    let mut t = [0xffu8; 256];
+    let mut i = 0u8;
+    while i < 32 {
+        t[BASE32_LOWER_ENC[i as usize] as usize] = i;
+        i += 1;
+    }
+    t
+};
+
 impl Cid {
     /// The string form on the stack: 'b' prefix + base32lower (RFC 4648
-    /// lowercase), without the two heap allocations that encode() +
-    /// to_lowercase() would require.
+    /// lowercase), encoded directly in a single pass without heap allocation
+    /// or post-encode lowercasing.
     pub(crate) fn to_multibase(self) -> [u8; CID_BASE32_LEN + 1] {
+        let raw = self.to_bytes();
         let mut buf = [b'b'; CID_BASE32_LEN + 1];
-        data_encoding::BASE32_NOPAD.encode_mut(&self.to_bytes(), &mut buf[1..]);
-        // Convert A-Z to a-z in-place; digits 2-7 are unchanged
-        buf.make_ascii_lowercase();
+        // 36 bytes = 7 * 5 bytes (56 base32 chars) + 1 trailing byte (2 base32 chars).
+        let (chunks, tail) = raw.as_chunks::<5>();
+        let mut out_idx = 1;
+        for &[b0, b1, b2, b3, b4] in chunks {
+            let bits = (u64::from(b0) << 32)
+                | (u64::from(b1) << 24)
+                | (u64::from(b2) << 16)
+                | (u64::from(b3) << 8)
+                | u64::from(b4);
+            buf[out_idx] = BASE32_LOWER_ENC[((bits >> 35) & 0x1f) as usize];
+            buf[out_idx + 1] = BASE32_LOWER_ENC[((bits >> 30) & 0x1f) as usize];
+            buf[out_idx + 2] = BASE32_LOWER_ENC[((bits >> 25) & 0x1f) as usize];
+            buf[out_idx + 3] = BASE32_LOWER_ENC[((bits >> 20) & 0x1f) as usize];
+            buf[out_idx + 4] = BASE32_LOWER_ENC[((bits >> 15) & 0x1f) as usize];
+            buf[out_idx + 5] = BASE32_LOWER_ENC[((bits >> 10) & 0x1f) as usize];
+            buf[out_idx + 6] = BASE32_LOWER_ENC[((bits >> 5) & 0x1f) as usize];
+            buf[out_idx + 7] = BASE32_LOWER_ENC[(bits & 0x1f) as usize];
+            out_idx += 8;
+        }
+        if let &[last] = tail {
+            buf[57] = BASE32_LOWER_ENC[(last >> 3) as usize];
+            buf[58] = BASE32_LOWER_ENC[((last & 0x07) << 2) as usize];
+        }
         buf
     }
 }
@@ -239,39 +274,56 @@ impl fmt::Display for Cid {
     }
 }
 
-// FromStr: strip 'b' prefix, base32lower decode, then from_bytes
+// FromStr: strip 'b' prefix, single-pass strict base32lower decode, then from_bytes.
 //
-// The canonical AT Protocol/multibase form is `b` + base32 LOWERCASE. We reject
-// any uppercase letters so there is exactly one canonical string per CID
-// (round-trip identity: from_str(s).to_string() == s). Internally we uppercase
-// into a stack buffer because data-encoding's BASE32_NOPAD expects uppercase.
+// Rejects any character outside [a-z2-7] (including uppercase and whitespace) and
+// non-zero trailing padding bits so there is exactly one canonical string per CID
+// (round-trip identity: from_str(s).to_string() == s).
 impl FromStr for Cid {
     type Err = CborError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let rest = s
             .strip_prefix('b')
             .ok_or_else(|| CborError::InvalidCid("missing 'b' prefix".into()))?;
-        // CID is exactly 36 bytes, base32(36 bytes) = 58 chars
-        if rest.len() != CID_BASE32_LEN {
+        let src = rest.as_bytes();
+        // CID is exactly 36 bytes, base32(36 bytes) = 58 chars.
+        if src.len() != CID_BASE32_LEN {
             return Err(CborError::InvalidCid("wrong base32 length".into()));
         }
-        // Reject any non-lowercase body: only base32-lower is canonical, and
-        // accepting uppercase would let two distinct strings parse to one CID.
-        if rest.bytes().any(|b| b.is_ascii_uppercase()) {
-            return Err(CborError::InvalidCid("CID base32 must be lowercase".into()));
-        }
-        // Uppercase into stack buffer (BASE32_NOPAD expects uppercase)
-        let mut upper = [0u8; CID_BASE32_LEN];
-        for (i, &b) in rest.as_bytes().iter().enumerate() {
-            upper[i] = b.to_ascii_uppercase();
-        }
-        // Decode into stack buffer
         let mut cid_bytes = [0u8; 36];
-        if data_encoding::BASE32_NOPAD
-            .decode_mut(&upper, &mut cid_bytes)
-            .is_err()
-        {
-            return Err(CborError::InvalidCid("invalid base32 encoding".into()));
+        let (groups, tail) = src.as_chunks::<8>();
+        let mut out_idx = 0;
+        let mut invalid = 0u8;
+        for &[c0, c1, c2, c3, c4, c5, c6, c7] in groups {
+            let v0 = BASE32_LOWER_DEC[c0 as usize];
+            let v1 = BASE32_LOWER_DEC[c1 as usize];
+            let v2 = BASE32_LOWER_DEC[c2 as usize];
+            let v3 = BASE32_LOWER_DEC[c3 as usize];
+            let v4 = BASE32_LOWER_DEC[c4 as usize];
+            let v5 = BASE32_LOWER_DEC[c5 as usize];
+            let v6 = BASE32_LOWER_DEC[c6 as usize];
+            let v7 = BASE32_LOWER_DEC[c7 as usize];
+            invalid |= v0 | v1 | v2 | v3 | v4 | v5 | v6 | v7;
+            let bits = (u64::from(v0) << 35)
+                | (u64::from(v1) << 30)
+                | (u64::from(v2) << 25)
+                | (u64::from(v3) << 20)
+                | (u64::from(v4) << 15)
+                | (u64::from(v5) << 10)
+                | (u64::from(v6) << 5)
+                | u64::from(v7);
+            cid_bytes[out_idx..out_idx + 5].copy_from_slice(&bits.to_be_bytes()[3..]);
+            out_idx += 5;
+        }
+        if let &[c0, c1] = tail {
+            let v0 = BASE32_LOWER_DEC[c0 as usize];
+            let v1 = BASE32_LOWER_DEC[c1 as usize];
+            invalid |= v0 | v1;
+            // 58 chars = 290 bits, 36 bytes = 288 bits -> bottom 2 bits of v1 must be 0.
+            if invalid >= 32 || (v1 & 0x03) != 0 {
+                return Err(CborError::InvalidCid("invalid base32 encoding".into()));
+            }
+            cid_bytes[35] = (v0 << 3) | (v1 >> 2);
         }
         Self::from_bytes(&cid_bytes)
     }

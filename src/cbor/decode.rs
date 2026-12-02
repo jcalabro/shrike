@@ -25,6 +25,28 @@ pub(crate) enum Shallow<'a> {
     Scalar(Value<'a>),
 }
 
+/// Out-of-line error constructor to keep `String` allocation and drop glue out
+/// of hot decode functions.
+#[cold]
+#[inline(never)]
+fn err_invalid(msg: &'static str) -> CborError {
+    CborError::InvalidCbor(msg.into())
+}
+
+#[cold]
+#[inline(never)]
+fn err_non_minimal(val: u64, form: &'static str) -> CborError {
+    CborError::InvalidCbor(format!(
+        "non-minimal integer encoding: value {val} should use {form} form"
+    ))
+}
+
+#[cold]
+#[inline(never)]
+fn err_reserved_info(additional: u8) -> CborError {
+    CborError::InvalidCbor(format!("reserved additional info value: {additional}"))
+}
+
 /// The UTF-8 check of text that need not become a `&str`, which ASCII passes
 /// quickly.
 #[inline]
@@ -32,9 +54,7 @@ fn utf8(bytes: &[u8]) -> Result<&[u8], CborError> {
     if bytes.is_ascii() || simdutf8::basic::from_utf8(bytes).is_ok() {
         Ok(bytes)
     } else {
-        Err(CborError::InvalidCbor(
-            "invalid UTF-8 in text string".into(),
-        ))
+        Err(err_invalid("invalid UTF-8 in text string"))
     }
 }
 
@@ -59,10 +79,13 @@ impl<'a> Decoder<'a> {
     /// Decode one DRISL value from the buffer.
     #[inline]
     pub fn decode(&mut self) -> Result<Value<'a>, CborError> {
-        if self.depth >= MAX_DEPTH {
-            return Err(CborError::InvalidCbor(
-                "maximum nesting depth exceeded".into(),
-            ));
+        self.decode_at_depth(self.depth)
+    }
+
+    #[inline]
+    fn decode_at_depth(&mut self, depth: usize) -> Result<Value<'a>, CborError> {
+        if depth >= MAX_DEPTH {
+            return Err(err_invalid("maximum nesting depth exceeded"));
         }
         let initial_byte = self.read_byte()?;
         let major = initial_byte >> 5;
@@ -77,9 +100,7 @@ impl<'a> Decoder<'a> {
                 // the generated API layer (silent data corruption). Matches the
                 // atmos reference decoder.
                 if n > i64::MAX as u64 {
-                    return Err(CborError::InvalidCbor(
-                        "unsigned integer exceeds i64 range".into(),
-                    ));
+                    return Err(err_invalid("unsigned integer exceeds i64 range"));
                 }
                 Ok(Value::Unsigned(n))
             }
@@ -89,9 +110,7 @@ impl<'a> Decoder<'a> {
                 let val = if n <= i64::MAX as u64 {
                     -1 - (n as i64)
                 } else {
-                    return Err(CborError::InvalidCbor(
-                        "negative integer too large for i64".into(),
-                    ));
+                    return Err(err_invalid("negative integer too large for i64"));
                 };
                 Ok(Value::Signed(val))
             }
@@ -102,11 +121,7 @@ impl<'a> Decoder<'a> {
                 // on x86, NEON on aarch64): ~4x throughput on strings > 64 bytes.
                 let text = match simdutf8::basic::from_utf8(bytes) {
                     Ok(s) => s,
-                    Err(_) => {
-                        return Err(CborError::InvalidCbor(
-                            "invalid UTF-8 in text string".into(),
-                        ));
-                    }
+                    Err(_) => return Err(err_invalid("invalid UTF-8 in text string")),
                 };
                 Ok(Value::Text(text))
             }
@@ -114,18 +129,17 @@ impl<'a> Decoder<'a> {
                 let len_usize = self.collection_len(additional, "array length exceeds maximum")?;
                 let capacity = len_usize.min(self.remaining());
                 let mut items = Vec::with_capacity(capacity);
-                self.depth += 1;
+                let next_depth = depth + 1;
                 for _ in 0..len_usize {
-                    items.push(self.decode()?);
+                    items.push(self.decode_at_depth(next_depth)?);
                 }
-                self.depth -= 1;
                 Ok(Value::Array(items))
             }
             5 => {
-                self.depth += 1;
                 let len_usize = self.collection_len(additional, "map length exceeds maximum")?;
-                let capacity = len_usize.min(self.remaining());
+                let capacity = len_usize.min(self.remaining() / 2);
                 let mut entries = Vec::with_capacity(capacity);
+                let next_depth = depth + 1;
                 // Track the raw CBOR-encoded key bytes for canonical order
                 // checking. Comparing encoded bytes directly is faster than
                 // decoding keys and calling cbor_key_cmp (which recomputes
@@ -133,10 +147,9 @@ impl<'a> Decoder<'a> {
                 let mut prev_key_bytes: &[u8] = &[];
                 for _ in 0..len_usize {
                     let key = self.read_map_key(&mut prev_key_bytes)?;
-                    let value = self.decode()?;
+                    let value = self.decode_at_depth(next_depth)?;
                     entries.push((key, value));
                 }
-                self.depth -= 1;
                 Ok(Value::Map(entries))
             }
             6 => {
@@ -203,16 +216,29 @@ impl<'a> Decoder<'a> {
 
     /// A CID tag wraps a byte string directly, never another container or tag.
     /// Parsing that fixed shape avoids recursion that bypasses the depth budget.
+    #[inline]
     pub(crate) fn read_tag42_body(&mut self) -> Result<Cid, CborError> {
+        // Fast path: standard CIDv1 (dag-cbor or raw, SHA-256) is always 39 bytes:
+        // 0x58, 0x25 (bytes(37)) + 0x00 (prefix) + 0x01 (v1) + codec + 0x12, 0x20 + 32-byte hash.
+        if let Some(slice) = self.buf.get(self.pos..self.pos + 39)
+            && let [0x58, 0x25, 0x00, 0x01, 0x71 | 0x55, 0x12, 0x20, ..] = slice
+        {
+            self.pos += 39;
+            return Cid::from_bytes(&slice[3..]);
+        }
+        self.read_tag42_body_slow()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn read_tag42_body_slow(&mut self) -> Result<Cid, CborError> {
         let inner = self.read_byte()?;
         if inner >> 5 != 2 {
-            return Err(CborError::InvalidCbor(
-                "tag 42 must wrap a bytestring".into(),
-            ));
+            return Err(err_invalid("tag 42 must wrap a bytestring"));
         }
         let len = self.read_argument(inner & 0x1f)?;
-        let len = usize::try_from(len)
-            .map_err(|_| CborError::InvalidCbor("length exceeds platform limits".into()))?;
+        let len =
+            usize::try_from(len).map_err(|_| err_invalid("length exceeds platform limits"))?;
         Cid::from_tag42_bytes(self.read_slice(len)?)
     }
 
@@ -314,14 +340,12 @@ impl<'a> Decoder<'a> {
         let key_byte = self.read_byte()?;
         let key_major = key_byte >> 5;
         if key_major != 3 {
-            return Err(CborError::InvalidCbor(
-                "map keys must be text strings".into(),
-            ));
+            return Err(err_invalid("map keys must be text strings"));
         }
         let key_additional = key_byte & 0x1f;
         let key_len = self.read_argument(key_additional)?;
-        let key_len_usize = usize::try_from(key_len)
-            .map_err(|_| CborError::InvalidCbor("length exceeds platform limits".into()))?;
+        let key_len_usize =
+            usize::try_from(key_len).map_err(|_| err_invalid("length exceeds platform limits"))?;
         let key_bytes = self.read_slice(key_len_usize)?;
         let key_encoded = &self.buf[key_start..self.pos];
 
@@ -332,12 +356,10 @@ impl<'a> Decoder<'a> {
         if !prev_key_bytes.is_empty() {
             match (*prev_key_bytes).cmp(key_encoded) {
                 std::cmp::Ordering::Greater => {
-                    return Err(CborError::InvalidCbor(
-                        "map keys not in canonical sort order".into(),
-                    ));
+                    return Err(err_invalid("map keys not in canonical sort order"));
                 }
                 std::cmp::Ordering::Equal => {
-                    return Err(CborError::InvalidCbor("duplicate map key".into()));
+                    return Err(err_invalid("duplicate map key"));
                 }
                 std::cmp::Ordering::Less => {}
             }
@@ -392,18 +414,17 @@ impl<'a> Decoder<'a> {
 
     #[inline(always)]
     pub(crate) fn read_byte(&mut self) -> Result<u8, CborError> {
-        if self.pos >= self.buf.len() {
-            return Err(CborError::InvalidCbor("unexpected end of input".into()));
-        }
-        let b = self.buf[self.pos];
+        let Some(&b) = self.buf.get(self.pos) else {
+            return Err(err_invalid("unexpected end of input"));
+        };
         self.pos += 1;
         Ok(b)
     }
 
     #[inline(always)]
     pub(crate) fn read_fixed<const N: usize>(&mut self) -> Result<[u8; N], CborError> {
-        if self.pos + N > self.buf.len() {
-            return Err(CborError::InvalidCbor("unexpected end of input".into()));
+        if self.buf.len() - self.pos < N {
+            return Err(err_invalid("unexpected end of input"));
         }
         let mut arr = [0u8; N];
         arr.copy_from_slice(&self.buf[self.pos..self.pos + N]);
@@ -416,9 +437,9 @@ impl<'a> Decoder<'a> {
         let end = self
             .pos
             .checked_add(len)
-            .ok_or_else(|| CborError::InvalidCbor("length overflow".into()))?;
+            .ok_or_else(|| err_invalid("length overflow"))?;
         if end > self.buf.len() {
-            return Err(CborError::InvalidCbor("unexpected end of input".into()));
+            return Err(err_invalid("unexpected end of input"));
         }
         let slice = &self.buf[self.pos..end];
         self.pos = end;
@@ -433,9 +454,7 @@ impl<'a> Decoder<'a> {
             24 => {
                 let val = self.read_byte()? as u64;
                 if val < 24 {
-                    return Err(CborError::InvalidCbor(format!(
-                        "non-minimal integer encoding: value {val} should use inline form"
-                    )));
+                    return Err(err_non_minimal(val, "inline"));
                 }
                 Ok(val)
             }
@@ -443,9 +462,7 @@ impl<'a> Decoder<'a> {
                 let bytes = self.read_fixed::<2>()?;
                 let val = u16::from_be_bytes(bytes) as u64;
                 if val <= 255 {
-                    return Err(CborError::InvalidCbor(format!(
-                        "non-minimal integer encoding: value {val} should use 1-byte form"
-                    )));
+                    return Err(err_non_minimal(val, "1-byte"));
                 }
                 Ok(val)
             }
@@ -453,9 +470,7 @@ impl<'a> Decoder<'a> {
                 let bytes = self.read_fixed::<4>()?;
                 let val = u32::from_be_bytes(bytes) as u64;
                 if val <= 65535 {
-                    return Err(CborError::InvalidCbor(format!(
-                        "non-minimal integer encoding: value {val} should use 2-byte form"
-                    )));
+                    return Err(err_non_minimal(val, "2-byte"));
                 }
                 Ok(val)
             }
@@ -463,19 +478,13 @@ impl<'a> Decoder<'a> {
                 let bytes = self.read_fixed::<8>()?;
                 let val = u64::from_be_bytes(bytes);
                 if val <= 4294967295 {
-                    return Err(CborError::InvalidCbor(format!(
-                        "non-minimal integer encoding: value {val} should use 4-byte form"
-                    )));
+                    return Err(err_non_minimal(val, "4-byte"));
                 }
                 Ok(val)
             }
-            28..=30 => Err(CborError::InvalidCbor(format!(
-                "reserved additional info value: {additional}"
-            ))),
-            31 => Err(CborError::InvalidCbor(
-                "indefinite length not allowed in DRISL".into(),
-            )),
-            _ => Err(CborError::InvalidCbor("invalid additional info".into())),
+            28..=30 => Err(err_reserved_info(additional)),
+            31 => Err(err_invalid("indefinite length not allowed in DRISL")),
+            _ => Err(err_invalid("invalid additional info")),
         }
     }
 }

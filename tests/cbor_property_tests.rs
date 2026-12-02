@@ -1,10 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use bumpalo::Bump;
 use data_encoding::BASE64_NOPAD;
 use proptest::prelude::*;
 use shrike::cbor::json::decode_base64;
+use shrike::cbor::varint::{decode_varint, encode_varint};
 use shrike::cbor::{
-    CborError, Cid, Codec, Encoder, Value, cbor_key_cmp, decode, encode_value, encode_value_into,
+    CborError, Cid, Codec, Decoder, Encoder, Value, cbor_key_cmp, decode, encode_text_map,
+    encode_value, encode_value_into,
 };
 use std::cmp::Ordering;
 
@@ -310,5 +313,56 @@ proptest! {
         let s = format!("{unpadded}{}", "=".repeat(pad));
         let want = (pad <= full).then_some(data);
         prop_assert_eq!(decode_base64(&s), want, "{}", s);
+    }
+
+    #[test]
+    fn varint_full_u64_roundtrip(v in any::<u64>()) {
+        let mut buf = Vec::new();
+        encode_varint(v, &mut buf);
+        let (decoded, consumed) = decode_varint(&buf).unwrap();
+        prop_assert_eq!(decoded, v);
+        prop_assert_eq!(consumed, buf.len());
+    }
+
+    #[test]
+    fn cid_string_rejects_malleated_trailing_bits(
+        data in prop::collection::vec(any::<u8>(), 0..64),
+        raw in any::<bool>(),
+        flip in 1u8..4,
+    ) {
+        const ALPHA: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
+        let codec = if raw { Codec::Raw } else { Codec::Drisl };
+        let cid = Cid::compute(codec, &data);
+        let s = cid.to_string();
+        let bytes = s.as_bytes();
+        let last_idx = ALPHA.iter().position(|&c| c == bytes[bytes.len() - 1]).unwrap();
+        // Flip one or both of the 2 unused LSBs of the 58th base32 char.
+        let mut malleated = bytes.to_vec();
+        malleated[bytes.len() - 1] = ALPHA[last_idx ^ (flip as usize)];
+        let malleated_str = std::str::from_utf8(&malleated).unwrap();
+        prop_assert_ne!(malleated_str, s.as_str());
+        prop_assert!(malleated_str.parse::<Cid>().is_err());
+    }
+
+    #[test]
+    fn decode_and_decode_bump_agree_on_arbitrary_bytes(data in prop::collection::vec(any::<u8>(), 0..128)) {
+        let std_ok = decode(&data).is_ok();
+        let bump = Bump::new();
+        let mut dec = Decoder::new(&data);
+        let bump_ok = dec.decode_bump(&bump).is_ok() && dec.is_empty();
+        prop_assert_eq!(std_ok, bump_ok);
+    }
+
+    #[test]
+    fn encode_text_map_roundtrips_unique_keys(
+        keys in prop::collection::hash_set("[a-z]{0,12}", 0..20)
+    ) {
+        let key_vec: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let mut buf = Vec::new();
+        let mut enc = Encoder::new(&mut buf);
+        encode_text_map(&mut enc, &key_vec, |e, k| e.encode_u64(k.len() as u64)).unwrap();
+        let decoded = decode(&buf).unwrap();
+        let re_encoded = encode_value(&decoded).unwrap();
+        prop_assert_eq!(buf, re_encoded);
     }
 }

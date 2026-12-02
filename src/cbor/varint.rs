@@ -42,6 +42,35 @@ pub fn decode_varint(buf: &[u8]) -> Result<(u64, usize), CborError> {
     Err(CborError::InvalidCbor("truncated varint".into()))
 }
 
+/// Decode a canonically (minimally) encoded unsigned varint per the
+/// multiformats unsigned-varint spec (at most 9 bytes / 63 bits, and a
+/// multi-byte encoding must not terminate with a zero byte).
+pub(crate) fn decode_varint_minimal(buf: &[u8]) -> Result<(u64, usize), CborError> {
+    if buf.is_empty() {
+        return Err(CborError::InvalidCbor("empty buffer for varint".into()));
+    }
+
+    let mut value: u64 = 0;
+    let mut shift = 0u32;
+
+    for (i, &byte) in buf.iter().enumerate() {
+        if i >= 9 {
+            return Err(CborError::InvalidCbor("varint too long".into()));
+        }
+        if byte & 0x80 == 0 {
+            if i > 0 && byte == 0 {
+                return Err(CborError::InvalidCbor("non-minimal varint encoding".into()));
+            }
+            value |= (byte as u64) << shift;
+            return Ok((value, i + 1));
+        }
+        value |= ((byte & 0x7F) as u64) << shift;
+        shift += 7;
+    }
+
+    Err(CborError::InvalidCbor("truncated varint".into()))
+}
+
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,

@@ -162,9 +162,9 @@ impl<'data> Decoder<'data> {
                     return Err(CborError::InvalidCbor("map length exceeds maximum".into()));
                 }
                 // Every map entry occupies at least two input bytes (1-byte key
-                // header + 1-byte value); a length exceeding the remaining bytes
-                // is truncated/malformed. Reject rather than silently truncate.
-                if len_usize > self.remaining() {
+                // header + 1-byte value); a length exceeding half the remaining
+                // bytes is truncated/malformed. Reject rather than allocating.
+                if len_usize > self.remaining() / 2 {
                     return Err(CborError::InvalidCbor(
                         "map length exceeds remaining input".into(),
                     ));

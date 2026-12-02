@@ -36,7 +36,7 @@ use std::io::Write;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value as Json};
 
-use super::varint::decode_varint;
+use super::varint::decode_varint_minimal;
 use super::{CborError, Cid, Encoder, Value, cbor_key_cmp};
 
 /// The largest integer a JavaScript number holds exactly: 2^53 − 1.
@@ -860,7 +860,7 @@ impl<'a> CidParts<'a> {
     /// A bare SHA-256 multihash is a CIDv0, allowed only from a `Q…` string.
     fn parse(bytes: &'a [u8], v0_allowed: bool) -> Option<Self> {
         let varint = |buf: &'a [u8]| {
-            let (value, len) = decode_varint(buf).ok()?;
+            let (value, len) = decode_varint_minimal(buf).ok()?;
             Some((value, buf.get(len..)?))
         };
         let (first, rest) = varint(bytes)?;

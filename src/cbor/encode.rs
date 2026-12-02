@@ -175,14 +175,18 @@ pub(crate) fn put_cid(buf: &mut Vec<u8>, cid: &Cid) {
 #[inline(always)]
 fn tag42(cid: &Cid) -> [u8; 41] {
     // Tag 42 (0xd8 0x2a) + bytestring header for 37 bytes (0x58 0x25)
-    // + 0x00 prefix + 36-byte binary CID = 41 bytes total
+    // + 0x00 prefix + 0x01 (v1) + codec + 0x12 (SHA-256) + 0x20 (32) + 32-byte hash.
     let mut buf = [0u8; 41];
-    buf[0] = 0xd8; // tag follows in 1 byte
-    buf[1] = 0x2a; // tag 42
-    buf[2] = 0x58; // bytestring, 1-byte length follows
-    buf[3] = 0x25; // 37 bytes
-    buf[4] = 0x00; // tag 42 prefix byte
-    buf[5..].copy_from_slice(&cid.to_bytes());
+    buf[0] = 0xd8;
+    buf[1] = 0x2a;
+    buf[2] = 0x58;
+    buf[3] = 0x25;
+    buf[4] = 0x00;
+    buf[5] = 0x01;
+    buf[6] = cid.codec() as u8;
+    buf[7] = 0x12;
+    buf[8] = 0x20;
+    buf[9..].copy_from_slice(cid.hash());
     buf
 }
 
@@ -199,11 +203,22 @@ pub fn encode_text_map<W: Write, F>(
 where
     F: FnMut(&mut Encoder<W>, &str) -> Result<(), CborError>,
 {
-    let mut sorted: Vec<&str> = keys.to_vec();
-    sorted.sort_by(|a, b| cbor_key_cmp(a, b));
+    let mut stack = [""; 16];
+    let mut heap = Vec::new();
+    let sorted: &mut [&str] = if keys.len() <= stack.len() {
+        stack[..keys.len()].copy_from_slice(keys);
+        &mut stack[..keys.len()]
+    } else {
+        heap.extend_from_slice(keys);
+        &mut heap[..]
+    };
+    sorted.sort_unstable_by(|a, b| cbor_key_cmp(a, b));
+    if sorted.windows(2).any(|w| w[0] == w[1]) {
+        return Err(CborError::InvalidCbor("duplicate map key".into()));
+    }
 
     enc.encode_map_header(sorted.len() as u64)?;
-    for key in sorted {
+    for &key in &*sorted {
         enc.encode_text(key)?;
         encode_value(enc, key)?;
     }
