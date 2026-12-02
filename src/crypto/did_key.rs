@@ -2,12 +2,24 @@ use crate::crypto::{
     CryptoError, VerifyingKey, k256_impl::K256VerifyingKey, p256_impl::P256VerifyingKey,
 };
 
-/// Parse a did:key string and return the appropriate VerifyingKey based on the multicodec prefix.
-/// Supports P-256 (0x1200, varint [0x80, 0x24]) and K-256/secp256k1 (0xe7, varint [0xe7, 0x01]).
+/// Parse a `did:key:z...` string and return the appropriate [`VerifyingKey`]
+/// based on the multicodec prefix.
+///
+/// Supports P-256 (`0x1200`, varint `[0x80, 0x24]`) and K-256/secp256k1
+/// (`0xe7`, varint `[0xe7, 0x01]`).
 pub fn parse_did_key(s: &str) -> Result<Box<dyn VerifyingKey>, CryptoError> {
     let rest = s
-        .strip_prefix("did:key:z")
+        .strip_prefix("did:key:")
         .ok_or_else(|| CryptoError::InvalidKey("not a did:key".into()))?;
+    parse_multibase_key(rest)
+}
+
+/// Parse a `z`-prefixed base58btc multibase public key (with multicodec prefix)
+/// into a [`VerifyingKey`].
+pub fn parse_multibase_key(multibase: &str) -> Result<Box<dyn VerifyingKey>, CryptoError> {
+    let rest = multibase
+        .strip_prefix('z')
+        .ok_or_else(|| CryptoError::InvalidKey("multibase key must start with 'z'".into()))?;
 
     let bytes = bs58::decode(rest)
         .into_vec()
@@ -39,6 +51,29 @@ pub fn parse_did_key(s: &str) -> Result<Box<dyn VerifyingKey>, CryptoError> {
     } else {
         Err(CryptoError::InvalidKey("unsupported multicodec".into()))
     }
+}
+
+/// Parse a P-256 `did:key:z...` string into a [`P256VerifyingKey`].
+///
+/// Rejects K-256 and any other key types.
+pub fn parse_p256_did_key(did_key: &str) -> Result<P256VerifyingKey, CryptoError> {
+    let rest = did_key
+        .strip_prefix("did:key:z")
+        .ok_or_else(|| CryptoError::InvalidKey("not a did:key".into()))?;
+
+    let bytes = bs58::decode(rest)
+        .into_vec()
+        .map_err(|e| CryptoError::InvalidKey(format!("base58 decode: {e}")))?;
+
+    if bytes.len() != 35 || !bytes.starts_with(&[0x80, 0x24]) {
+        return Err(CryptoError::InvalidKey(
+            "expected P-256 did:key (multicodec 0x1200 + 33-byte compressed key)".into(),
+        ));
+    }
+
+    let mut arr = [0u8; 33];
+    arr.copy_from_slice(&bytes[2..]);
+    P256VerifyingKey::from_bytes(&arr)
 }
 
 #[cfg(test)]
@@ -229,5 +264,31 @@ mod tests {
             debug_str.contains("64 bytes"),
             "Signature debug should be redacted: {debug_str}"
         );
+    }
+
+    #[test]
+    fn parse_p256_did_key_accepts_p256_and_rejects_k256() {
+        let p = P256SigningKey::generate();
+        let k = K256SigningKey::generate();
+        let parsed = parse_p256_did_key(&p.public_key().did_key()).unwrap();
+        assert_eq!(&parsed, p.p256_public_key());
+        assert!(parse_p256_did_key(&k.public_key().did_key()).is_err());
+        assert!(parse_p256_did_key("not-a-did-key").is_err());
+
+        let mb_p = parse_multibase_key(&p.public_key().multibase()).unwrap();
+        assert_eq!(mb_p.to_bytes(), p.public_key().to_bytes());
+        let mb_k = parse_multibase_key(&k.public_key().multibase()).unwrap();
+        assert_eq!(mb_k.to_bytes(), k.public_key().to_bytes());
+
+        // Error cases for parse_p256_did_key and K-256 65-byte uncompressed SEC1.
+        assert!(parse_p256_did_key("did:key:z!!!").is_err());
+        assert!(parse_p256_did_key("did:key:z1111").is_err());
+        let k_sk = k256::ecdsa::SigningKey::from_bytes(&k.to_bytes().into()).unwrap();
+        let k_uncomp = k_sk.verifying_key().to_encoded_point(false);
+        let k_parsed = K256VerifyingKey::from_sec1_bytes(k_uncomp.as_bytes()).unwrap();
+        assert_eq!(k_parsed.to_bytes(), k.public_key().to_bytes());
+        let mut k_hybrid = k_uncomp.as_bytes().to_vec();
+        k_hybrid[0] = 0x06;
+        assert!(K256VerifyingKey::from_sec1_bytes(&k_hybrid).is_err());
     }
 }

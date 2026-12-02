@@ -652,7 +652,7 @@ fn validate_string_format(
     errors: &mut Vec<ValidationError>,
 ) {
     use crate::syntax::{
-        AtIdentifier, AtUri, Datetime, Did, Handle, Language, Nsid, RecordKey, Tid,
+        AtIdentifier, AtUri, Datetime, Did, Handle, Language, Nsid, RecordKey, SpaceRef, Tid,
     };
 
     // Check the syntax without building (and allocating) the typed value.
@@ -660,6 +660,7 @@ fn validate_string_format(
         "did" => Did::validate(s).is_ok(),
         "handle" => Handle::validate(s).is_ok(),
         "at-uri" => AtUri::validate(s).is_ok(),
+        "space-ref" => SpaceRef::validate(s).is_ok(),
         "at-identifier" => AtIdentifier::validate(s).is_ok(),
         "nsid" => Nsid::validate(s).is_ok(),
         "datetime" => Datetime::validate(s).is_ok(),
@@ -1220,10 +1221,14 @@ fn validate_def(
             }
         }
 
-        Def::Query(_) | Def::Procedure(_) | Def::Subscription(_) => {
+        Def::Query(_)
+        | Def::Procedure(_)
+        | Def::Subscription(_)
+        | Def::Space(_)
+        | Def::PermissionSet(_) => {
             other_err(
                 path,
-                "cannot validate against query/procedure/subscription def",
+                "cannot validate value against query/procedure/subscription/space/permission-set def",
                 errors,
             );
         }

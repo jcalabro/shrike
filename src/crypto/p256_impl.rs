@@ -4,7 +4,7 @@ use p256::ecdsa::{
 };
 use rand_core::OsRng;
 use sha2::{Digest, Sha256};
-use zeroize::ZeroizeOnDrop;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::crypto::{CryptoError, Signature, SigningKey, VerifyingKey, require_compressed};
 
@@ -35,7 +35,7 @@ impl std::fmt::Debug for P256SigningKey {
 }
 
 /// NIST P-256 (secp256r1) public key for signature verification.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct P256VerifyingKey {
     inner: InnerVerifyingKey,
 }
@@ -63,6 +63,26 @@ impl P256SigningKey {
     /// Export raw 32-byte private key scalar bytes.
     pub fn to_bytes(&self) -> [u8; 32] {
         self.inner.to_bytes().into()
+    }
+
+    /// Return the typed P-256 verifying (public) key.
+    pub fn p256_public_key(&self) -> &P256VerifyingKey {
+        &self.verifying
+    }
+
+    /// Perform P-256 ECDH with a peer's verifying key, returning the 32-byte
+    /// shared x-coordinate wrapped in [`Zeroizing`].
+    #[allow(dead_code)]
+    pub(crate) fn ecdh_diffie_hellman(
+        &self,
+        peer: &P256VerifyingKey,
+    ) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+        let peer_pk = peer.to_ecdh_public_key()?;
+        let shared =
+            p256::ecdh::diffie_hellman(self.inner.as_nonzero_scalar(), peer_pk.as_affine());
+        let mut out = Zeroizing::new([0u8; 32]);
+        out.copy_from_slice(shared.raw_secret_bytes());
+        Ok(out)
     }
 }
 
@@ -92,6 +112,50 @@ impl P256VerifyingKey {
         let inner = InnerVerifyingKey::from_sec1_bytes(bytes)
             .map_err(|e| CryptoError::InvalidKey(e.to_string()))?;
         Ok(Self { inner })
+    }
+
+    /// Construct from a 65-byte SEC1 uncompressed public key (`0x04 || X || Y`).
+    pub fn from_uncompressed_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
+        if bytes.len() != 65 || bytes[0] != 0x04 {
+            return Err(CryptoError::InvalidKey(
+                "not a 65-byte uncompressed SEC1 P-256 point".into(),
+            ));
+        }
+        let inner = InnerVerifyingKey::from_sec1_bytes(bytes)
+            .map_err(|e| CryptoError::InvalidKey(e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    /// Construct from either a 33-byte compressed (`0x02`/`0x03`) or 65-byte
+    /// uncompressed (`0x04`) SEC1 P-256 point. Rejects compact (`0x05`) and
+    /// other encodings.
+    pub fn from_sec1_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
+        match bytes.len() {
+            33 => {
+                let mut arr = [0u8; 33];
+                arr.copy_from_slice(bytes);
+                Self::from_bytes(&arr)
+            }
+            65 => Self::from_uncompressed_bytes(bytes),
+            _ => Err(CryptoError::InvalidKey(format!(
+                "invalid SEC1 P-256 point length: {} (expected 33 or 65)",
+                bytes.len()
+            ))),
+        }
+    }
+
+    /// Serialize as a 65-byte SEC1 uncompressed public key (`0x04 || X || Y`).
+    pub fn to_uncompressed_bytes(&self) -> [u8; 65] {
+        let point = self.inner.to_encoded_point(false);
+        let mut out = [0u8; 65];
+        out.copy_from_slice(point.as_bytes());
+        out
+    }
+
+    /// Convert to a `p256::PublicKey` for ECDH key agreement.
+    pub(crate) fn to_ecdh_public_key(&self) -> Result<p256::PublicKey, CryptoError> {
+        p256::PublicKey::from_sec1_bytes(&self.to_uncompressed_bytes())
+            .map_err(|e| CryptoError::InvalidKey(e.to_string()))
     }
 }
 
@@ -290,5 +354,69 @@ mod tests {
         assert!(pk.verify_malleable(b"other", &high).is_err());
         let other = P256SigningKey::generate();
         assert!(other.public_key().verify_malleable(b"jwt", &high).is_err());
+    }
+
+    #[test]
+    fn p256_uncompressed_sec1_and_ecdh_roundtrip() {
+        let alice = P256SigningKey::generate();
+        let bob = P256SigningKey::generate();
+
+        let uncompressed = alice.p256_public_key().to_uncompressed_bytes();
+        assert_eq!(uncompressed[0], 0x04);
+        assert_eq!(uncompressed.len(), 65);
+
+        let parsed_uncomp = P256VerifyingKey::from_uncompressed_bytes(&uncompressed).unwrap();
+        assert_eq!(&parsed_uncomp, alice.p256_public_key());
+
+        let parsed_sec1_uncomp = P256VerifyingKey::from_sec1_bytes(&uncompressed).unwrap();
+        assert_eq!(&parsed_sec1_uncomp, alice.p256_public_key());
+
+        let compressed = alice.public_key().to_bytes();
+        let parsed_sec1_comp = P256VerifyingKey::from_sec1_bytes(&compressed).unwrap();
+        assert_eq!(&parsed_sec1_comp, alice.p256_public_key());
+
+        // Reject compact 0x05 tag and wrong lengths
+        let mut bad = compressed;
+        bad[0] = 0x05;
+        assert!(P256VerifyingKey::from_sec1_bytes(&bad).is_err());
+        assert!(P256VerifyingKey::from_uncompressed_bytes(&compressed).is_err());
+        assert!(P256VerifyingKey::from_sec1_bytes(&[0x04; 64]).is_err());
+
+        // ECDH symmetry: DH(alice, bob_pk) == DH(bob, alice_pk)
+        let s1 = alice.ecdh_diffie_hellman(bob.p256_public_key()).unwrap();
+        let s2 = bob.ecdh_diffie_hellman(alice.p256_public_key()).unwrap();
+        assert_eq!(*s1, *s2);
+
+        // Reject hybrid (0x06/0x07) and off-curve uncompressed point.
+        let mut hybrid = uncompressed;
+        hybrid[0] = 0x06;
+        assert!(P256VerifyingKey::from_sec1_bytes(&hybrid).is_err());
+        hybrid[0] = 0x07;
+        assert!(P256VerifyingKey::from_sec1_bytes(&hybrid).is_err());
+        let mut off_curve = uncompressed;
+        off_curve[64] ^= 0x01;
+        assert!(P256VerifyingKey::from_uncompressed_bytes(&off_curve).is_err());
+    }
+
+    /// RFC 9180 Appendix A.3.1 (DHKEM(P-256, HKDF-SHA256)) ECDH known-answer test.
+    #[test]
+    fn p256_ecdh_rfc9180_kat() {
+        let sk_e_bytes: [u8; 32] = data_encoding::HEXLOWER
+            .decode(b"4995788ef4b9d6132b249ce59a77281493eb39af373d236a1fe415cb0c2d7beb")
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let sk_r_bytes: [u8; 32] = data_encoding::HEXLOWER
+            .decode(b"f3ce7fdae57e1a310d87f1ebbde6f328be0a99cdbcadf4d6589cf29a4b8ffd05")
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let sk_e = P256SigningKey::from_bytes(&sk_e_bytes).unwrap();
+        let sk_r = P256SigningKey::from_bytes(&sk_r_bytes).unwrap();
+        let dh = sk_e.ecdh_diffie_hellman(sk_r.p256_public_key()).unwrap();
+        assert_eq!(
+            data_encoding::HEXLOWER.encode(&*dh),
+            "f8805347dc26e651ee24d63c2df188ec1cc3de0a9a15f531e3dec2bc3bab543e"
+        );
     }
 }

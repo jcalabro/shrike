@@ -907,7 +907,7 @@ impl<'a> RepoApplyWritesDeleteCborView<'a> {
 }
 
 /// RepoApplyWritesDeleteResult object from com.atproto.repo.applyWrites.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepoApplyWritesDeleteResult {
     /// Extra fields not defined in the schema (JSON).

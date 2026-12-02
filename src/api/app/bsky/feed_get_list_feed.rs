@@ -9,6 +9,9 @@ pub struct FeedGetListFeedParams {
     pub limit: Option<i64>,
     /// Reference (AT-URI) to the list record.
     pub list: String,
+    /// Return only items newer than the position identified by this cursor value, newest first. Use the startCursor from a previous response. The item at that position is not returned because the caller already holds it. When the bounded range is exhausted, the returned cursor equals this value so that pagination continues below the boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -18,6 +21,9 @@ pub struct FeedGetListFeedOutput {
     pub cursor: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feed: Vec<crate::api::app::bsky::FeedDefsFeedViewPost>,
+    /// Cursor identifying the newest item in this page. Pass it as since on a later request to fetch only newer content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_cursor: Option<String>,
     /// Extra fields not defined in the schema.
     #[serde(flatten)]
     pub extra: std::collections::HashMap<String, serde_json::Value>,

@@ -119,6 +119,30 @@ impl K256VerifyingKey {
             inner: PublicKey::from_compressed(bytes)?,
         })
     }
+
+    /// Construct from a 33-byte compressed (`0x02`/`0x03`) or 65-byte
+    /// uncompressed (`0x04`) SEC1 secp256k1 point.
+    pub fn from_sec1_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
+        match bytes.len() {
+            33 => {
+                let mut arr = [0u8; 33];
+                arr.copy_from_slice(bytes);
+                Self::from_bytes(&arr)
+            }
+            65 if bytes[0] == 0x04 => {
+                let vk = InnerVerifyingKey::from_sec1_bytes(bytes)
+                    .map_err(|e| CryptoError::InvalidKey(e.to_string()))?;
+                let point = vk.to_encoded_point(true);
+                let mut arr = [0u8; 33];
+                arr.copy_from_slice(point.as_bytes());
+                Self::from_bytes(&arr)
+            }
+            _ => Err(CryptoError::InvalidKey(format!(
+                "invalid SEC1 K-256 point length: {} (expected 33 or 65)",
+                bytes.len()
+            ))),
+        }
+    }
 }
 
 /// Verify `sig` over `content`, also accepting its high-S form if `malleable`.

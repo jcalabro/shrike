@@ -604,6 +604,12 @@ pub struct FeedDefsFeedViewPost {
     /// Context provided by feed generator that may be passed back alongside interactions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feed_context: Option<String>,
+    /// The total number of posts in the contiguous OP thread that this post belongs to. Only present when this post is part of the OP thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op_thread_post_count: Option<i64>,
+    /// The 1-indexed position of this post within the contiguous OP thread. Only present when this post is part of the OP thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op_thread_post_index: Option<i64>,
     pub post: FeedDefsPostView,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<FeedDefsFeedViewPostReasonUnion>,
@@ -803,6 +809,12 @@ impl FeedDefsFeedViewPost {
             if self.feed_context.is_some() {
                 count += 1;
             }
+            if self.op_thread_post_count.is_some() {
+                count += 1;
+            }
+            if self.op_thread_post_index.is_some() {
+                count += 1;
+            }
             crate::cbor::Encoder::new(&mut *buf).encode_map_header(count)?;
             crate::cbor::Encoder::new(&mut *buf).encode_text("post")?;
             self.post.encode_cbor(buf)?;
@@ -828,6 +840,18 @@ impl FeedDefsFeedViewPost {
                 crate::cbor::Encoder::new(&mut *buf).encode_text("feedContext")?;
                 if let Some(ref val) = self.feed_context {
                     crate::cbor::Encoder::new(&mut *buf).encode_text(val)?;
+                }
+            }
+            if self.op_thread_post_count.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("opThreadPostCount")?;
+                if let Some(ref val) = self.op_thread_post_count {
+                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
+                }
+            }
+            if self.op_thread_post_index.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("opThreadPostIndex")?;
+                if let Some(ref val) = self.op_thread_post_index {
+                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
                 }
             }
         } else {
@@ -866,6 +890,20 @@ impl FeedDefsFeedViewPost {
                 }
                 pairs.push(("feedContext", vbuf));
             }
+            if self.op_thread_post_count.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.op_thread_post_count {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
+                }
+                pairs.push(("opThreadPostCount", vbuf));
+            }
+            if self.op_thread_post_index.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.op_thread_post_index {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
+                }
+                pairs.push(("opThreadPostIndex", vbuf));
+            }
             for (k, v) in &self.extra_cbor {
                 pairs.push((k.as_str(), v.clone()));
             }
@@ -894,6 +932,8 @@ impl FeedDefsFeedViewPost {
         let mut field_req_id: Option<String> = None;
         let mut field_reason: Option<FeedDefsFeedViewPostReasonUnion> = None;
         let mut field_feed_context: Option<String> = None;
+        let mut field_op_thread_post_count: Option<i64> = None;
+        let mut field_op_thread_post_index: Option<i64> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
@@ -927,6 +967,46 @@ impl FeedDefsFeedViewPost {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
+                "opThreadPostCount" => {
+                    let value = decoder.decode()?;
+                    match value {
+                        crate::cbor::Value::Unsigned(n) => {
+                            field_op_thread_post_count = Some(i64::try_from(n).map_err(|_| {
+                                crate::cbor::CborError::InvalidCbor(
+                                    "integer out of i64 range".into(),
+                                )
+                            })?);
+                        }
+                        crate::cbor::Value::Signed(n) => {
+                            field_op_thread_post_count = Some(n);
+                        }
+                        _ => {
+                            return Err(crate::cbor::CborError::InvalidCbor(
+                                "expected integer".into(),
+                            ));
+                        }
+                    }
+                }
+                "opThreadPostIndex" => {
+                    let value = decoder.decode()?;
+                    match value {
+                        crate::cbor::Value::Unsigned(n) => {
+                            field_op_thread_post_index = Some(i64::try_from(n).map_err(|_| {
+                                crate::cbor::CborError::InvalidCbor(
+                                    "integer out of i64 range".into(),
+                                )
+                            })?);
+                        }
+                        crate::cbor::Value::Signed(n) => {
+                            field_op_thread_post_index = Some(n);
+                        }
+                        _ => {
+                            return Err(crate::cbor::CborError::InvalidCbor(
+                                "expected integer".into(),
+                            ));
+                        }
+                    }
+                }
                 _ => {
                     let value = decoder.decode()?;
                     let raw = crate::cbor::encode_value(&value)?;
@@ -946,6 +1026,8 @@ impl FeedDefsFeedViewPost {
             req_id: field_req_id,
             reason: field_reason,
             feed_context: field_feed_context,
+            op_thread_post_count: field_op_thread_post_count,
+            op_thread_post_index: field_op_thread_post_index,
             extra: std::collections::HashMap::new(),
             extra_cbor,
         })
@@ -965,6 +1047,8 @@ impl FeedDefsFeedViewPost {
         let mut field_req_id: Option<String> = None;
         let mut field_reason: Option<FeedDefsFeedViewPostReasonUnion> = None;
         let mut field_feed_context: Option<String> = None;
+        let mut field_op_thread_post_count: Option<i64> = None;
+        let mut field_op_thread_post_index: Option<i64> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         for (key, value) in entries {
@@ -994,6 +1078,36 @@ impl FeedDefsFeedViewPost {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
+                "opThreadPostCount" => match value {
+                    crate::cbor::Value::Unsigned(n) => {
+                        field_op_thread_post_count = Some(i64::try_from(n).map_err(|_| {
+                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
+                        })?);
+                    }
+                    crate::cbor::Value::Signed(n) => {
+                        field_op_thread_post_count = Some(n);
+                    }
+                    _ => {
+                        return Err(crate::cbor::CborError::InvalidCbor(
+                            "expected integer".into(),
+                        ));
+                    }
+                },
+                "opThreadPostIndex" => match value {
+                    crate::cbor::Value::Unsigned(n) => {
+                        field_op_thread_post_index = Some(i64::try_from(n).map_err(|_| {
+                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
+                        })?);
+                    }
+                    crate::cbor::Value::Signed(n) => {
+                        field_op_thread_post_index = Some(n);
+                    }
+                    _ => {
+                        return Err(crate::cbor::CborError::InvalidCbor(
+                            "expected integer".into(),
+                        ));
+                    }
+                },
                 _ => {
                     let raw = crate::cbor::encode_value(&value)?;
                     extra_cbor.push((key.to_string(), raw));
@@ -1009,6 +1123,8 @@ impl FeedDefsFeedViewPost {
             req_id: field_req_id,
             reason: field_reason,
             feed_context: field_feed_context,
+            op_thread_post_count: field_op_thread_post_count,
+            op_thread_post_index: field_op_thread_post_index,
             extra: std::collections::HashMap::new(),
             extra_cbor,
         })
@@ -1023,6 +1139,8 @@ pub struct FeedDefsFeedViewPostCborView<'a> {
     pub req_id: Option<&'a str>,
     pub reason: Option<FeedDefsFeedViewPostReasonUnion>,
     pub feed_context: Option<&'a str>,
+    pub op_thread_post_count: Option<i64>,
+    pub op_thread_post_index: Option<i64>,
     pub extra_cbor: Vec<(&'a str, &'a [u8])>,
     raw_cbor: &'a [u8],
 }
@@ -1047,6 +1165,8 @@ impl<'a> FeedDefsFeedViewPostCborView<'a> {
             req_id: self.req_id.as_ref().map(|value| (*value).to_owned()),
             reason: self.reason.clone(),
             feed_context: self.feed_context.as_ref().map(|value| (*value).to_owned()),
+            op_thread_post_count: self.op_thread_post_count,
+            op_thread_post_index: self.op_thread_post_index,
             extra: std::collections::HashMap::new(),
             extra_cbor: self
                 .extra_cbor
@@ -1069,6 +1189,8 @@ impl<'a> FeedDefsFeedViewPostCborView<'a> {
         let mut field_req_id: Option<&'a str> = None;
         let mut field_reason: Option<FeedDefsFeedViewPostReasonUnion> = None;
         let mut field_feed_context: Option<&'a str> = None;
+        let mut field_op_thread_post_count: Option<i64> = None;
+        let mut field_op_thread_post_index: Option<i64> = None;
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x64\x70\x6f\x73\x74", |decoder| {
@@ -1097,6 +1219,50 @@ impl<'a> FeedDefsFeedViewPostCborView<'a> {
                 Ok(())
             },
         )?;
+        entries.try_field(
+            b"\x71\x6f\x70\x54\x68\x72\x65\x61\x64\x50\x6f\x73\x74\x43\x6f\x75\x6e\x74",
+            |decoder| {
+                let value = decoder.decode()?;
+                match value {
+                    crate::cbor::Value::Unsigned(n) => {
+                        field_op_thread_post_count = Some(i64::try_from(n).map_err(|_| {
+                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
+                        })?);
+                    }
+                    crate::cbor::Value::Signed(n) => {
+                        field_op_thread_post_count = Some(n);
+                    }
+                    _ => {
+                        return Err(crate::cbor::CborError::InvalidCbor(
+                            "expected integer".into(),
+                        ));
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x71\x6f\x70\x54\x68\x72\x65\x61\x64\x50\x6f\x73\x74\x49\x6e\x64\x65\x78",
+            |decoder| {
+                let value = decoder.decode()?;
+                match value {
+                    crate::cbor::Value::Unsigned(n) => {
+                        field_op_thread_post_index = Some(i64::try_from(n).map_err(|_| {
+                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
+                        })?);
+                    }
+                    crate::cbor::Value::Signed(n) => {
+                        field_op_thread_post_index = Some(n);
+                    }
+                    _ => {
+                        return Err(crate::cbor::CborError::InvalidCbor(
+                            "expected integer".into(),
+                        ));
+                    }
+                }
+                Ok(())
+            },
+        )?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"post" => {
@@ -1116,6 +1282,46 @@ impl<'a> FeedDefsFeedViewPostCborView<'a> {
                 }
                 b"feedContext" => {
                     field_feed_context = Some(decoder.text()?);
+                }
+                b"opThreadPostCount" => {
+                    let value = decoder.decode()?;
+                    match value {
+                        crate::cbor::Value::Unsigned(n) => {
+                            field_op_thread_post_count = Some(i64::try_from(n).map_err(|_| {
+                                crate::cbor::CborError::InvalidCbor(
+                                    "integer out of i64 range".into(),
+                                )
+                            })?);
+                        }
+                        crate::cbor::Value::Signed(n) => {
+                            field_op_thread_post_count = Some(n);
+                        }
+                        _ => {
+                            return Err(crate::cbor::CborError::InvalidCbor(
+                                "expected integer".into(),
+                            ));
+                        }
+                    }
+                }
+                b"opThreadPostIndex" => {
+                    let value = decoder.decode()?;
+                    match value {
+                        crate::cbor::Value::Unsigned(n) => {
+                            field_op_thread_post_index = Some(i64::try_from(n).map_err(|_| {
+                                crate::cbor::CborError::InvalidCbor(
+                                    "integer out of i64 range".into(),
+                                )
+                            })?);
+                        }
+                        crate::cbor::Value::Signed(n) => {
+                            field_op_thread_post_index = Some(n);
+                        }
+                        _ => {
+                            return Err(crate::cbor::CborError::InvalidCbor(
+                                "expected integer".into(),
+                            ));
+                        }
+                    }
                 }
                 _ => {
                     let key = core::str::from_utf8(key).map_err(|_| {
@@ -1139,6 +1345,8 @@ impl<'a> FeedDefsFeedViewPostCborView<'a> {
             req_id: field_req_id,
             reason: field_reason,
             feed_context: field_feed_context,
+            op_thread_post_count: field_op_thread_post_count,
+            op_thread_post_index: field_op_thread_post_index,
             extra_cbor,
             raw_cbor: &decoder.raw_input()[start..decoder.position()],
         })
@@ -2355,9 +2563,15 @@ pub struct FeedDefsInteraction {
     pub feed_context: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<crate::syntax::AtUri>,
+    /// Additional data for the interaction, with an application-defined structure.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub payload: serde_json::Value,
     /// Unique identifier per request that may be passed back alongside interactions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub req_id: Option<String>,
+    /// The view in which the interaction occurred.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_context: Option<String>,
     /// Extra fields not defined in the schema (JSON).
     #[serde(flatten)]
     pub extra: std::collections::HashMap<String, serde_json::Value>,
@@ -2389,6 +2603,9 @@ impl FeedDefsInteraction {
             if self.feed_context.is_some() {
                 count += 1;
             }
+            if self.view_context.is_some() {
+                count += 1;
+            }
             crate::cbor::Encoder::new(&mut *buf).encode_map_header(count)?;
             if self.item.is_some() {
                 crate::cbor::Encoder::new(&mut *buf).encode_text("item")?;
@@ -2411,6 +2628,12 @@ impl FeedDefsInteraction {
             if self.feed_context.is_some() {
                 crate::cbor::Encoder::new(&mut *buf).encode_text("feedContext")?;
                 if let Some(ref val) = self.feed_context {
+                    crate::cbor::Encoder::new(&mut *buf).encode_text(val)?;
+                }
+            }
+            if self.view_context.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("viewContext")?;
+                if let Some(ref val) = self.view_context {
                     crate::cbor::Encoder::new(&mut *buf).encode_text(val)?;
                 }
             }
@@ -2445,6 +2668,13 @@ impl FeedDefsInteraction {
                 }
                 pairs.push(("feedContext", vbuf));
             }
+            if self.view_context.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.view_context {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_text(val)?;
+                }
+                pairs.push(("viewContext", vbuf));
+            }
             for (k, v) in &self.extra_cbor {
                 pairs.push((k.as_str(), v.clone()));
             }
@@ -2472,6 +2702,7 @@ impl FeedDefsInteraction {
         let mut field_event: Option<String> = None;
         let mut field_req_id: Option<String> = None;
         let mut field_feed_context: Option<String> = None;
+        let mut field_view_context: Option<String> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
@@ -2512,6 +2743,14 @@ impl FeedDefsInteraction {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
+                "viewContext" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_view_context = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
                 _ => {
                     let value = decoder.decode()?;
                     let raw = crate::cbor::encode_value(&value)?;
@@ -2527,7 +2766,9 @@ impl FeedDefsInteraction {
             item: field_item,
             event: field_event,
             req_id: field_req_id,
+            payload: Default::default(),
             feed_context: field_feed_context,
+            view_context: field_view_context,
             extra: std::collections::HashMap::new(),
             extra_cbor,
         })
@@ -2546,6 +2787,7 @@ impl FeedDefsInteraction {
         let mut field_event: Option<String> = None;
         let mut field_req_id: Option<String> = None;
         let mut field_feed_context: Option<String> = None;
+        let mut field_view_context: Option<String> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         for (key, value) in entries {
@@ -2581,6 +2823,13 @@ impl FeedDefsInteraction {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
+                "viewContext" => {
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_view_context = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
                 _ => {
                     let raw = crate::cbor::encode_value(&value)?;
                     extra_cbor.push((key.to_string(), raw));
@@ -2592,7 +2841,9 @@ impl FeedDefsInteraction {
             item: field_item,
             event: field_event,
             req_id: field_req_id,
+            payload: Default::default(),
             feed_context: field_feed_context,
+            view_context: field_view_context,
             extra: std::collections::HashMap::new(),
             extra_cbor,
         })
@@ -2605,7 +2856,9 @@ pub struct FeedDefsInteractionCborView<'a> {
     pub item: Option<crate::syntax::AtUriRef<'a>>,
     pub event: Option<&'a str>,
     pub req_id: Option<&'a str>,
+    pub payload: serde_json::Value,
     pub feed_context: Option<&'a str>,
+    pub view_context: Option<&'a str>,
     pub extra_cbor: Vec<(&'a str, &'a [u8])>,
     raw_cbor: &'a [u8],
 }
@@ -2624,7 +2877,9 @@ impl<'a> FeedDefsInteractionCborView<'a> {
             item: self.item.as_ref().map(|value| (*value).to_owned()),
             event: self.event.as_ref().map(|value| (*value).to_owned()),
             req_id: self.req_id.as_ref().map(|value| (*value).to_owned()),
+            payload: self.payload.clone(),
             feed_context: self.feed_context.as_ref().map(|value| (*value).to_owned()),
+            view_context: self.view_context.as_ref().map(|value| (*value).to_owned()),
             extra: std::collections::HashMap::new(),
             extra_cbor: self
                 .extra_cbor
@@ -2646,6 +2901,7 @@ impl<'a> FeedDefsInteractionCborView<'a> {
         let mut field_event: Option<&'a str> = None;
         let mut field_req_id: Option<&'a str> = None;
         let mut field_feed_context: Option<&'a str> = None;
+        let mut field_view_context: Option<&'a str> = None;
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x64\x69\x74\x65\x6d", |decoder| {
@@ -2670,6 +2926,13 @@ impl<'a> FeedDefsInteractionCborView<'a> {
                 Ok(())
             },
         )?;
+        entries.try_field(
+            b"\x6b\x76\x69\x65\x77\x43\x6f\x6e\x74\x65\x78\x74",
+            |decoder| {
+                field_view_context = Some(decoder.text()?);
+                Ok(())
+            },
+        )?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"item" => {
@@ -2686,6 +2949,9 @@ impl<'a> FeedDefsInteractionCborView<'a> {
                 }
                 b"feedContext" => {
                     field_feed_context = Some(decoder.text()?);
+                }
+                b"viewContext" => {
+                    field_view_context = Some(decoder.text()?);
                 }
                 _ => {
                     let key = core::str::from_utf8(key).map_err(|_| {
@@ -2705,12 +2971,17 @@ impl<'a> FeedDefsInteractionCborView<'a> {
             item: field_item,
             event: field_event,
             req_id: field_req_id,
+            payload: Default::default(),
             feed_context: field_feed_context,
+            view_context: field_view_context,
             extra_cbor,
             raw_cbor: &decoder.raw_input()[start..decoder.position()],
         })
     }
 }
+
+/// User followed the author of the feed item
+pub const FEED_DEFS_INTERACTION_FOLLOW: &str = "app.bsky.feed.defs#interactionFollow";
 
 /// User liked the feed item
 pub const FEED_DEFS_INTERACTION_LIKE: &str = "app.bsky.feed.defs#interactionLike";
@@ -2729,6 +3000,9 @@ pub const FEED_DEFS_INTERACTION_SEEN: &str = "app.bsky.feed.defs#interactionSeen
 
 /// User shared the feed item
 pub const FEED_DEFS_INTERACTION_SHARE: &str = "app.bsky.feed.defs#interactionShare";
+
+/// Application-defined interaction with the feed item
+pub const FEED_DEFS_INTERACTION_UNSPECCED: &str = "app.bsky.feed.defs#interactionUnspecced";
 
 /// FeedDefsKnownLikers — The post's likers whom you also follow
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -3343,6 +3617,9 @@ pub struct FeedDefsPostView {
     /// Debug information for internal development
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub debug: serde_json::Value,
+    /// Present if the post has been edited. Timestamp when the version of the post in this view was indexed. indexedAt is unchanged by edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_at: Option<crate::syntax::Datetime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embed: Option<FeedDefsPostViewEmbedUnion>,
     pub indexed_at: crate::syntax::Datetime,
@@ -3360,6 +3637,9 @@ pub struct FeedDefsPostView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threadgate: Option<FeedDefsThreadgateView>,
     pub uri: crate::syntax::AtUri,
+    /// Approximate number of times the post has been viewed. Only included in authenticated responses to the post's author when eligible to see the count. Counts less than 100 are omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_count: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewer: Option<FeedDefsViewerState>,
     /// Extra fields not defined in the schema (JSON).
@@ -3648,7 +3928,13 @@ impl FeedDefsPostView {
             if self.viewer.is_some() {
                 count += 1;
             }
+            if self.edited_at.is_some() {
+                count += 1;
+            }
             if self.like_count.is_some() {
+                count += 1;
+            }
+            if self.view_count.is_some() {
                 count += 1;
             }
             if self.quote_count.is_some() {
@@ -3693,11 +3979,23 @@ impl FeedDefsPostView {
                     val.encode_cbor(buf)?;
                 }
             }
+            if self.edited_at.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("editedAt")?;
+                if let Some(ref val) = self.edited_at {
+                    crate::cbor::Encoder::new(&mut *buf).encode_text(val.as_str())?;
+                }
+            }
             crate::cbor::Encoder::new(&mut *buf).encode_text("indexedAt")?;
             crate::cbor::Encoder::new(&mut *buf).encode_text(self.indexed_at.as_str())?;
             if self.like_count.is_some() {
                 crate::cbor::Encoder::new(&mut *buf).encode_text("likeCount")?;
                 if let Some(ref val) = self.like_count {
+                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
+                }
+            }
+            if self.view_count.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("viewCount")?;
+                if let Some(ref val) = self.view_count {
                     crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
                 }
             }
@@ -3772,6 +4070,13 @@ impl FeedDefsPostView {
                 }
                 pairs.push(("viewer", vbuf));
             }
+            if self.edited_at.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.edited_at {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_text(val.as_str())?;
+                }
+                pairs.push(("editedAt", vbuf));
+            }
             {
                 let mut vbuf = Vec::new();
                 crate::cbor::Encoder::new(&mut vbuf).encode_text(self.indexed_at.as_str())?;
@@ -3783,6 +4088,13 @@ impl FeedDefsPostView {
                     crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
                 }
                 pairs.push(("likeCount", vbuf));
+            }
+            if self.view_count.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.view_count {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
+                }
+                pairs.push(("viewCount", vbuf));
             }
             if self.quote_count.is_some() {
                 let mut vbuf = Vec::new();
@@ -3848,8 +4160,10 @@ impl FeedDefsPostView {
         let mut field_author: Option<crate::api::app::bsky::ActorDefsProfileViewBasic> = None;
         let mut field_labels: Vec<crate::api::com::atproto::LabelDefsLabel> = Vec::new();
         let mut field_viewer: Option<FeedDefsViewerState> = None;
+        let mut field_edited_at: Option<crate::syntax::Datetime> = None;
         let mut field_indexed_at: Option<crate::syntax::Datetime> = None;
         let mut field_like_count: Option<i64> = None;
+        let mut field_view_count: Option<i64> = None;
         let mut field_quote_count: Option<i64> = None;
         let mut field_reply_count: Option<i64> = None;
         let mut field_threadgate: Option<FeedDefsThreadgateView> = None;
@@ -3905,6 +4219,17 @@ impl FeedDefsPostView {
                 "viewer" => {
                     field_viewer = Some(FeedDefsViewerState::decode_cbor(decoder)?);
                 }
+                "editedAt" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_edited_at = Some(
+                            crate::syntax::Datetime::try_from(s)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
                 "indexedAt" => {
                     let value = decoder.decode()?;
                     if let crate::cbor::Value::Text(s) = value {
@@ -3928,6 +4253,26 @@ impl FeedDefsPostView {
                         }
                         crate::cbor::Value::Signed(n) => {
                             field_like_count = Some(n);
+                        }
+                        _ => {
+                            return Err(crate::cbor::CborError::InvalidCbor(
+                                "expected integer".into(),
+                            ));
+                        }
+                    }
+                }
+                "viewCount" => {
+                    let value = decoder.decode()?;
+                    match value {
+                        crate::cbor::Value::Unsigned(n) => {
+                            field_view_count = Some(i64::try_from(n).map_err(|_| {
+                                crate::cbor::CborError::InvalidCbor(
+                                    "integer out of i64 range".into(),
+                                )
+                            })?);
+                        }
+                        crate::cbor::Value::Signed(n) => {
+                            field_view_count = Some(n);
                         }
                         _ => {
                             return Err(crate::cbor::CborError::InvalidCbor(
@@ -4045,10 +4390,12 @@ impl FeedDefsPostView {
             labels: field_labels,
             record: Default::default(),
             viewer: field_viewer,
+            edited_at: field_edited_at,
             indexed_at: field_indexed_at.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'indexedAt'".into())
             })?,
             like_count: field_like_count,
+            view_count: field_view_count,
             quote_count: field_quote_count,
             reply_count: field_reply_count,
             threadgate: field_threadgate,
@@ -4074,8 +4421,10 @@ impl FeedDefsPostView {
         let mut field_author: Option<crate::api::app::bsky::ActorDefsProfileViewBasic> = None;
         let mut field_labels: Vec<crate::api::com::atproto::LabelDefsLabel> = Vec::new();
         let mut field_viewer: Option<FeedDefsViewerState> = None;
+        let mut field_edited_at: Option<crate::syntax::Datetime> = None;
         let mut field_indexed_at: Option<crate::syntax::Datetime> = None;
         let mut field_like_count: Option<i64> = None;
+        let mut field_view_count: Option<i64> = None;
         let mut field_quote_count: Option<i64> = None;
         let mut field_reply_count: Option<i64> = None;
         let mut field_threadgate: Option<FeedDefsThreadgateView> = None;
@@ -4126,6 +4475,16 @@ impl FeedDefsPostView {
                 "viewer" => {
                     field_viewer = Some(FeedDefsViewerState::from_cbor_value(value)?);
                 }
+                "editedAt" => {
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_edited_at = Some(
+                            crate::syntax::Datetime::try_from(s)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
                 "indexedAt" => {
                     if let crate::cbor::Value::Text(s) = value {
                         field_indexed_at = Some(
@@ -4144,6 +4503,21 @@ impl FeedDefsPostView {
                     }
                     crate::cbor::Value::Signed(n) => {
                         field_like_count = Some(n);
+                    }
+                    _ => {
+                        return Err(crate::cbor::CborError::InvalidCbor(
+                            "expected integer".into(),
+                        ));
+                    }
+                },
+                "viewCount" => match value {
+                    crate::cbor::Value::Unsigned(n) => {
+                        field_view_count = Some(i64::try_from(n).map_err(|_| {
+                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
+                        })?);
+                    }
+                    crate::cbor::Value::Signed(n) => {
+                        field_view_count = Some(n);
                     }
                     _ => {
                         return Err(crate::cbor::CborError::InvalidCbor(
@@ -4236,10 +4610,12 @@ impl FeedDefsPostView {
             labels: field_labels,
             record: Default::default(),
             viewer: field_viewer,
+            edited_at: field_edited_at,
             indexed_at: field_indexed_at.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'indexedAt'".into())
             })?,
             like_count: field_like_count,
+            view_count: field_view_count,
             quote_count: field_quote_count,
             reply_count: field_reply_count,
             threadgate: field_threadgate,
@@ -4262,8 +4638,10 @@ pub struct FeedDefsPostViewCborView<'a> {
     pub labels: Vec<crate::api::com::atproto::LabelDefsLabel>,
     pub record: serde_json::Value,
     pub viewer: Option<FeedDefsViewerStateCborView<'a>>,
+    pub edited_at: Option<crate::syntax::DatetimeRef<'a>>,
     pub indexed_at: crate::syntax::DatetimeRef<'a>,
     pub like_count: Option<i64>,
+    pub view_count: Option<i64>,
     pub quote_count: Option<i64>,
     pub reply_count: Option<i64>,
     pub threadgate: Option<FeedDefsThreadgateViewCborView<'a>>,
@@ -4296,8 +4674,10 @@ impl<'a> FeedDefsPostViewCborView<'a> {
                 .as_ref()
                 .map(|value| value.to_owned())
                 .transpose()?,
+            edited_at: self.edited_at.as_ref().map(|value| (*value).to_owned()),
             indexed_at: self.indexed_at.to_owned(),
             like_count: self.like_count,
+            view_count: self.view_count,
             quote_count: self.quote_count,
             reply_count: self.reply_count,
             threadgate: self
@@ -4331,8 +4711,10 @@ impl<'a> FeedDefsPostViewCborView<'a> {
             None;
         let mut field_labels: Vec<crate::api::com::atproto::LabelDefsLabel> = Vec::new();
         let mut field_viewer: Option<FeedDefsViewerStateCborView<'a>> = None;
+        let mut field_edited_at: Option<crate::syntax::DatetimeRef<'a>> = None;
         let mut field_indexed_at: Option<crate::syntax::DatetimeRef<'a>> = None;
         let mut field_like_count: Option<i64> = None;
+        let mut field_view_count: Option<i64> = None;
         let mut field_quote_count: Option<i64> = None;
         let mut field_reply_count: Option<i64> = None;
         let mut field_threadgate: Option<FeedDefsThreadgateViewCborView<'a>> = None;
@@ -4381,6 +4763,13 @@ impl<'a> FeedDefsPostViewCborView<'a> {
             field_viewer = Some(FeedDefsViewerStateCborView::decode_cbor(decoder)?);
             Ok(())
         })?;
+        entries.try_field(b"\x68\x65\x64\x69\x74\x65\x64\x41\x74", |decoder| {
+            field_edited_at = Some(
+                crate::syntax::DatetimeRef::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
         entries.try_field(b"\x69\x69\x6e\x64\x65\x78\x65\x64\x41\x74", |decoder| {
             field_indexed_at = Some(
                 crate::syntax::DatetimeRef::try_from(decoder.text()?)
@@ -4398,6 +4787,25 @@ impl<'a> FeedDefsPostViewCborView<'a> {
                 }
                 crate::cbor::Value::Signed(n) => {
                     field_like_count = Some(n);
+                }
+                _ => {
+                    return Err(crate::cbor::CborError::InvalidCbor(
+                        "expected integer".into(),
+                    ));
+                }
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x76\x69\x65\x77\x43\x6f\x75\x6e\x74", |decoder| {
+            let value = decoder.decode()?;
+            match value {
+                crate::cbor::Value::Unsigned(n) => {
+                    field_view_count = Some(i64::try_from(n).map_err(|_| {
+                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
+                    })?);
+                }
+                crate::cbor::Value::Signed(n) => {
+                    field_view_count = Some(n);
                 }
                 _ => {
                     return Err(crate::cbor::CborError::InvalidCbor(
@@ -4532,6 +4940,12 @@ impl<'a> FeedDefsPostViewCborView<'a> {
                 b"viewer" => {
                     field_viewer = Some(FeedDefsViewerStateCborView::decode_cbor(decoder)?);
                 }
+                b"editedAt" => {
+                    field_edited_at = Some(
+                        crate::syntax::DatetimeRef::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                }
                 b"indexedAt" => {
                     field_indexed_at = Some(
                         crate::syntax::DatetimeRef::try_from(decoder.text()?)
@@ -4550,6 +4964,26 @@ impl<'a> FeedDefsPostViewCborView<'a> {
                         }
                         crate::cbor::Value::Signed(n) => {
                             field_like_count = Some(n);
+                        }
+                        _ => {
+                            return Err(crate::cbor::CborError::InvalidCbor(
+                                "expected integer".into(),
+                            ));
+                        }
+                    }
+                }
+                b"viewCount" => {
+                    let value = decoder.decode()?;
+                    match value {
+                        crate::cbor::Value::Unsigned(n) => {
+                            field_view_count = Some(i64::try_from(n).map_err(|_| {
+                                crate::cbor::CborError::InvalidCbor(
+                                    "integer out of i64 range".into(),
+                                )
+                            })?);
+                        }
+                        crate::cbor::Value::Signed(n) => {
+                            field_view_count = Some(n);
                         }
                         _ => {
                             return Err(crate::cbor::CborError::InvalidCbor(
@@ -4670,10 +5104,12 @@ impl<'a> FeedDefsPostViewCborView<'a> {
             labels: field_labels,
             record: Default::default(),
             viewer: field_viewer,
+            edited_at: field_edited_at,
             indexed_at: field_indexed_at.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'indexedAt'".into())
             })?,
             like_count: field_like_count,
+            view_count: field_view_count,
             quote_count: field_quote_count,
             reply_count: field_reply_count,
             threadgate: field_threadgate,
@@ -4686,7 +5122,7 @@ impl<'a> FeedDefsPostViewCborView<'a> {
 }
 
 /// FeedDefsReasonPin object from app.bsky.feed.defs.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeedDefsReasonPin {
     /// Extra fields not defined in the schema (JSON).
@@ -6390,7 +6826,7 @@ impl<'a> FeedDefsSkeletonFeedPostCborView<'a> {
 }
 
 /// FeedDefsSkeletonReasonPin object from app.bsky.feed.defs.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeedDefsSkeletonReasonPin {
     /// Extra fields not defined in the schema (JSON).

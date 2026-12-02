@@ -146,7 +146,9 @@ pub(crate) fn hardened_client_with_timeout(
         .connect_timeout(timeout.min(OUTBOUND_CONNECT_TIMEOUT));
 
     if policy == AddressPolicy::DenyLocal {
-        builder = builder.dns_resolver(std::sync::Arc::new(LocalFilteringResolver));
+        builder = builder
+            .no_proxy()
+            .dns_resolver(std::sync::Arc::new(LocalFilteringResolver));
     }
 
     builder

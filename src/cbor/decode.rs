@@ -5,13 +5,13 @@ use crate::cbor::{CborError, Cid};
 /// overflow from maliciously crafted deeply nested CBOR input.
 /// AT Protocol records rarely nest beyond 5-6 levels; 64 is generous
 /// while staying safe within default thread stack sizes (~8 MB).
-const MAX_DEPTH: usize = 64;
+pub(crate) const MAX_DEPTH: usize = 64;
 
 /// Maximum number of elements in a single array or map. Protects against
 /// OOM from crafted input claiming millions of tiny elements (each
 /// `Value` is ~48 bytes in memory, so 1M elements = ~48 MB regardless
 /// of input size). AT Protocol collections are bounded well below this.
-const MAX_COLLECTION_LEN: usize = 500_000;
+pub(crate) const MAX_COLLECTION_LEN: usize = 500_000;
 
 /// A value as [`Decoder::decode_shallow`] reads it.
 pub(crate) enum Shallow<'a> {
@@ -50,7 +50,7 @@ fn err_reserved_info(additional: u8) -> CborError {
 /// The UTF-8 check of text that need not become a `&str`, which ASCII passes
 /// quickly.
 #[inline]
-fn utf8(bytes: &[u8]) -> Result<&[u8], CborError> {
+pub(crate) fn utf8(bytes: &[u8]) -> Result<&[u8], CborError> {
     if bytes.is_ascii() || simdutf8::basic::from_utf8(bytes).is_ok() {
         Ok(bytes)
     } else {
@@ -274,7 +274,7 @@ impl<'a> Decoder<'a> {
     }
 
     #[inline(always)]
-    fn read_string(&mut self, additional: u8) -> Result<&'a [u8], CborError> {
+    pub(crate) fn read_string(&mut self, additional: u8) -> Result<&'a [u8], CborError> {
         let len = self.read_argument(additional)?;
         let len = usize::try_from(len)
             .map_err(|_| CborError::InvalidCbor("length exceeds platform limits".into()))?;
@@ -282,7 +282,11 @@ impl<'a> Decoder<'a> {
     }
 
     #[inline(always)]
-    fn collection_len(&mut self, additional: u8, too_long: &str) -> Result<usize, CborError> {
+    pub(crate) fn collection_len(
+        &mut self,
+        additional: u8,
+        too_long: &str,
+    ) -> Result<usize, CborError> {
         let len = self.read_argument(additional)?;
         let len = usize::try_from(len)
             .map_err(|_| CborError::InvalidCbor("length exceeds platform limits".into()))?;

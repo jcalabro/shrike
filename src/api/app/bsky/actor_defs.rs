@@ -7580,6 +7580,486 @@ impl<'a> ActorDefsProfileAssociatedGermCborView<'a> {
     }
 }
 
+/// ActorDefsProfileLinkView object from app.bsky.actor.defs.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActorDefsProfileLinkView {
+    pub cid: String,
+    /// Image URL for the destination site's icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<crate::api::com::atproto::LabelDefsLabel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The app.bsky.actor.link record, e.g. for reporting the link.
+    pub uri: crate::syntax::AtUri,
+    /// The link destination.
+    pub url: String,
+    /// Extra fields not defined in the schema (JSON).
+    #[serde(flatten)]
+    pub extra: std::collections::HashMap<String, serde_json::Value>,
+    /// Extra fields not defined in the schema (CBOR).
+    #[serde(skip)]
+    pub extra_cbor: Vec<(String, Vec<u8>)>,
+}
+
+impl ActorDefsProfileLinkView {
+    pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
+        let mut buf = Vec::new();
+        self.encode_cbor(&mut buf)?;
+        Ok(buf)
+    }
+
+    pub fn encode_cbor(&self, buf: &mut Vec<u8>) -> Result<(), crate::cbor::CborError> {
+        if self.extra_cbor.is_empty() {
+            // Fast path: no extra fields to merge.
+            let mut count = 3u64;
+            if self.icon.is_some() {
+                count += 1;
+            }
+            if self.title.is_some() {
+                count += 1;
+            }
+            if !self.labels.is_empty() {
+                count += 1;
+            }
+            crate::cbor::Encoder::new(&mut *buf).encode_map_header(count)?;
+            crate::cbor::Encoder::new(&mut *buf).encode_text("cid")?;
+            crate::cbor::Encoder::new(&mut *buf).encode_text(&self.cid)?;
+            crate::cbor::Encoder::new(&mut *buf).encode_text("uri")?;
+            crate::cbor::Encoder::new(&mut *buf).encode_text(self.uri.as_str())?;
+            crate::cbor::Encoder::new(&mut *buf).encode_text("url")?;
+            crate::cbor::Encoder::new(&mut *buf).encode_text(&self.url)?;
+            if self.icon.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("icon")?;
+                if let Some(ref val) = self.icon {
+                    crate::cbor::Encoder::new(&mut *buf).encode_text(val)?;
+                }
+            }
+            if self.title.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("title")?;
+                if let Some(ref val) = self.title {
+                    crate::cbor::Encoder::new(&mut *buf).encode_text(val)?;
+                }
+            }
+            if !self.labels.is_empty() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("labels")?;
+                crate::cbor::Encoder::new(&mut *buf)
+                    .encode_array_header(self.labels.len() as u64)?;
+                for item in &self.labels {
+                    item.encode_cbor(buf)?;
+                }
+            }
+        } else {
+            // Slow path: merge known fields with extra_cbor, sort, encode.
+            let mut pairs: Vec<(&str, Vec<u8>)> = Vec::new();
+            {
+                let mut vbuf = Vec::new();
+                crate::cbor::Encoder::new(&mut vbuf).encode_text(&self.cid)?;
+                pairs.push(("cid", vbuf));
+            }
+            {
+                let mut vbuf = Vec::new();
+                crate::cbor::Encoder::new(&mut vbuf).encode_text(self.uri.as_str())?;
+                pairs.push(("uri", vbuf));
+            }
+            {
+                let mut vbuf = Vec::new();
+                crate::cbor::Encoder::new(&mut vbuf).encode_text(&self.url)?;
+                pairs.push(("url", vbuf));
+            }
+            if self.icon.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.icon {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_text(val)?;
+                }
+                pairs.push(("icon", vbuf));
+            }
+            if self.title.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.title {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_text(val)?;
+                }
+                pairs.push(("title", vbuf));
+            }
+            if !self.labels.is_empty() {
+                let mut vbuf = Vec::new();
+                crate::cbor::Encoder::new(&mut vbuf)
+                    .encode_array_header(self.labels.len() as u64)?;
+                for item in &self.labels {
+                    item.encode_cbor(&mut vbuf)?;
+                }
+                pairs.push(("labels", vbuf));
+            }
+            for (k, v) in &self.extra_cbor {
+                pairs.push((k.as_str(), v.clone()));
+            }
+            pairs.sort_by(|a, b| crate::cbor::cbor_key_cmp(a.0, b.0));
+            crate::cbor::Encoder::new(&mut *buf).encode_map_header(pairs.len() as u64)?;
+            for (k, v) in &pairs {
+                crate::cbor::Encoder::new(&mut *buf).encode_text(k)?;
+                buf.extend_from_slice(v);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn from_cbor(data: &[u8]) -> Result<Self, crate::cbor::CborError> {
+        let mut decoder = crate::cbor::Decoder::new(data);
+        let result = Self::decode_cbor(&mut decoder)?;
+        if !decoder.is_empty() {
+            return Err(crate::cbor::CborError::InvalidCbor("trailing data".into()));
+        }
+        Ok(result)
+    }
+
+    pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
+        let mut field_cid: Option<String> = None;
+        let mut field_uri: Option<crate::syntax::AtUri> = None;
+        let mut field_url: Option<String> = None;
+        let mut field_icon: Option<String> = None;
+        let mut field_title: Option<String> = None;
+        let mut field_labels: Vec<crate::api::com::atproto::LabelDefsLabel> = Vec::new();
+        let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
+
+        let mut entries = decoder.map_entries()?;
+        while let Some(result) = entries.next_with(|key, decoder| {
+            match key {
+                "cid" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_cid = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "uri" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_uri = Some(
+                            crate::syntax::AtUri::try_from(s)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "url" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_url = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "icon" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_icon = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "title" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_title = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "labels" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Array(items) = value {
+                        for item in items {
+                            field_labels.push(
+                                crate::api::com::atproto::LabelDefsLabel::from_cbor_value(item)?,
+                            );
+                        }
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    }
+                }
+                _ => {
+                    let value = decoder.decode()?;
+                    let raw = crate::cbor::encode_value(&value)?;
+                    extra_cbor.push((key.to_string(), raw));
+                }
+            }
+            Ok(())
+        }) {
+            result?;
+        }
+
+        Ok(ActorDefsProfileLinkView {
+            cid: field_cid.ok_or_else(|| {
+                crate::cbor::CborError::InvalidCbor("missing required field 'cid'".into())
+            })?,
+            uri: field_uri.ok_or_else(|| {
+                crate::cbor::CborError::InvalidCbor("missing required field 'uri'".into())
+            })?,
+            url: field_url.ok_or_else(|| {
+                crate::cbor::CborError::InvalidCbor("missing required field 'url'".into())
+            })?,
+            icon: field_icon,
+            title: field_title,
+            labels: field_labels,
+            extra: std::collections::HashMap::new(),
+            extra_cbor,
+        })
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn from_cbor_value(
+        val: crate::cbor::Value<'_>,
+    ) -> Result<Self, crate::cbor::CborError> {
+        let entries = match val {
+            crate::cbor::Value::Map(entries) => entries,
+            _ => return Err(crate::cbor::CborError::InvalidCbor("expected map".into())),
+        };
+
+        let mut field_cid: Option<String> = None;
+        let mut field_uri: Option<crate::syntax::AtUri> = None;
+        let mut field_url: Option<String> = None;
+        let mut field_icon: Option<String> = None;
+        let mut field_title: Option<String> = None;
+        let mut field_labels: Vec<crate::api::com::atproto::LabelDefsLabel> = Vec::new();
+        let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
+
+        for (key, value) in entries {
+            match key {
+                "cid" => {
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_cid = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "uri" => {
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_uri = Some(
+                            crate::syntax::AtUri::try_from(s)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "url" => {
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_url = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "icon" => {
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_icon = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "title" => {
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_title = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "labels" => {
+                    if let crate::cbor::Value::Array(items) = value {
+                        for item in items {
+                            field_labels.push(
+                                crate::api::com::atproto::LabelDefsLabel::from_cbor_value(item)?,
+                            );
+                        }
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    }
+                }
+                _ => {
+                    let raw = crate::cbor::encode_value(&value)?;
+                    extra_cbor.push((key.to_string(), raw));
+                }
+            }
+        }
+
+        Ok(ActorDefsProfileLinkView {
+            cid: field_cid.ok_or_else(|| {
+                crate::cbor::CborError::InvalidCbor("missing required field 'cid'".into())
+            })?,
+            uri: field_uri.ok_or_else(|| {
+                crate::cbor::CborError::InvalidCbor("missing required field 'uri'".into())
+            })?,
+            url: field_url.ok_or_else(|| {
+                crate::cbor::CborError::InvalidCbor("missing required field 'url'".into())
+            })?,
+            icon: field_icon,
+            title: field_title,
+            labels: field_labels,
+            extra: std::collections::HashMap::new(),
+            extra_cbor,
+        })
+    }
+}
+
+/// A validated CBOR view. Borrowed fields cannot outlive the input.
+#[derive(Debug)]
+pub struct ActorDefsProfileLinkViewCborView<'a> {
+    pub cid: &'a str,
+    pub uri: crate::syntax::AtUriRef<'a>,
+    pub url: &'a str,
+    pub icon: Option<&'a str>,
+    pub title: Option<&'a str>,
+    pub labels: Vec<crate::api::com::atproto::LabelDefsLabel>,
+    pub extra_cbor: Vec<(&'a str, &'a [u8])>,
+    raw_cbor: &'a [u8],
+}
+impl<'a> ActorDefsProfileLinkViewCborView<'a> {
+    #[inline]
+    pub fn from_cbor(data: &'a [u8]) -> Result<Self, crate::cbor::CborError> {
+        let mut decoder = crate::cbor::Decoder::new(data);
+        let result = Self::decode_cbor(&mut decoder)?;
+        if !decoder.is_empty() {
+            return Err(crate::cbor::CborError::InvalidCbor("trailing data".into()));
+        }
+        Ok(result)
+    }
+    pub fn to_owned(&self) -> Result<ActorDefsProfileLinkView, crate::cbor::CborError> {
+        Ok(ActorDefsProfileLinkView {
+            cid: self.cid.to_owned(),
+            uri: self.uri.to_owned(),
+            url: self.url.to_owned(),
+            icon: self.icon.as_ref().map(|value| (*value).to_owned()),
+            title: self.title.as_ref().map(|value| (*value).to_owned()),
+            labels: self.labels.clone(),
+            extra: std::collections::HashMap::new(),
+            extra_cbor: self
+                .extra_cbor
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), value.to_vec()))
+                .collect(),
+        })
+    }
+    /// The original input, unaffected by changes to public view fields.
+    pub fn original_cbor(&self) -> &'a [u8] {
+        self.raw_cbor
+    }
+    #[inline]
+    pub fn decode_cbor(
+        decoder: &mut crate::cbor::Decoder<'a>,
+    ) -> Result<Self, crate::cbor::CborError> {
+        let start = decoder.position();
+        let mut field_cid: Option<&'a str> = None;
+        let mut field_uri: Option<crate::syntax::AtUriRef<'a>> = None;
+        let mut field_url: Option<&'a str> = None;
+        let mut field_icon: Option<&'a str> = None;
+        let mut field_title: Option<&'a str> = None;
+        let mut field_labels: Vec<crate::api::com::atproto::LabelDefsLabel> = Vec::new();
+        let mut extra_cbor = Vec::new();
+        let mut entries = decoder.map_entries()?;
+        entries.try_field(b"\x63\x63\x69\x64", |decoder| {
+            field_cid = Some(decoder.text()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x63\x75\x72\x69", |decoder| {
+            field_uri = Some(
+                crate::syntax::AtUriRef::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x63\x75\x72\x6c", |decoder| {
+            field_url = Some(decoder.text()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x64\x69\x63\x6f\x6e", |decoder| {
+            field_icon = Some(decoder.text()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x74\x69\x74\x6c\x65", |decoder| {
+            field_title = Some(decoder.text()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
+            let value = decoder.decode()?;
+            if let crate::cbor::Value::Array(items) = value {
+                for item in items {
+                    field_labels.push(crate::api::com::atproto::LabelDefsLabel::from_cbor_value(
+                        item,
+                    )?);
+                }
+            } else {
+                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            }
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
+            match key {
+                b"cid" => {
+                    field_cid = Some(decoder.text()?);
+                }
+                b"uri" => {
+                    field_uri = Some(
+                        crate::syntax::AtUriRef::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                }
+                b"url" => {
+                    field_url = Some(decoder.text()?);
+                }
+                b"icon" => {
+                    field_icon = Some(decoder.text()?);
+                }
+                b"title" => {
+                    field_title = Some(decoder.text()?);
+                }
+                b"labels" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Array(items) = value {
+                        for item in items {
+                            field_labels.push(
+                                crate::api::com::atproto::LabelDefsLabel::from_cbor_value(item)?,
+                            );
+                        }
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    }
+                }
+                _ => {
+                    let key = core::str::from_utf8(key).map_err(|_| {
+                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
+                    })?;
+                    let start = decoder.position();
+                    let _ = decoder.decode()?;
+                    extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
+                }
+            }
+            Ok(())
+        }) {
+            result?;
+        }
+        drop(entries);
+        Ok(Self {
+            cid: field_cid.ok_or_else(|| {
+                crate::cbor::CborError::InvalidCbor("missing required field 'cid'".into())
+            })?,
+            uri: field_uri.ok_or_else(|| {
+                crate::cbor::CborError::InvalidCbor("missing required field 'uri'".into())
+            })?,
+            url: field_url.ok_or_else(|| {
+                crate::cbor::CborError::InvalidCbor("missing required field 'url'".into())
+            })?,
+            icon: field_icon,
+            title: field_title,
+            labels: field_labels,
+            extra_cbor,
+            raw_cbor: &decoder.raw_input()[start..decoder.position()],
+        })
+    }
+}
+
 /// ActorDefsProfileView object from app.bsky.actor.defs.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -9246,6 +9726,9 @@ pub struct ActorDefsProfileViewDetailed {
     pub joined_via_starter_pack: Option<crate::api::app::bsky::GraphDefsStarterPackViewBasic>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<crate::api::com::atproto::LabelDefsLabel>,
+    /// The profile's links, in display order. Links that were taken down or don't resolve are left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<ActorDefsProfileLinkView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_post: Option<crate::api::com::atproto::RepoStrongRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -9258,6 +9741,7 @@ pub struct ActorDefsProfileViewDetailed {
     pub verification: Option<ActorDefsVerificationState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewer: Option<ActorDefsViewerState>,
+    /// Deprecated: use links instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub website: Option<String>,
     /// Extra fields not defined in the schema (JSON).
@@ -9279,6 +9763,9 @@ impl ActorDefsProfileViewDetailed {
         if self.extra_cbor.is_empty() {
             // Fast path: no extra fields to merge.
             let mut count = 2u64;
+            if !self.links.is_empty() {
+                count += 1;
+            }
             if self.avatar.is_some() {
                 count += 1;
             }
@@ -9336,6 +9823,13 @@ impl ActorDefsProfileViewDetailed {
             crate::cbor::Encoder::new(&mut *buf).encode_map_header(count)?;
             crate::cbor::Encoder::new(&mut *buf).encode_text("did")?;
             crate::cbor::Encoder::new(&mut *buf).encode_text(self.did.as_str())?;
+            if !self.links.is_empty() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("links")?;
+                crate::cbor::Encoder::new(&mut *buf).encode_array_header(self.links.len() as u64)?;
+                for item in &self.links {
+                    item.encode_cbor(buf)?;
+                }
+            }
             if self.avatar.is_some() {
                 crate::cbor::Encoder::new(&mut *buf).encode_text("avatar")?;
                 if let Some(ref val) = self.avatar {
@@ -9455,6 +9949,14 @@ impl ActorDefsProfileViewDetailed {
                 let mut vbuf = Vec::new();
                 crate::cbor::Encoder::new(&mut vbuf).encode_text(self.did.as_str())?;
                 pairs.push(("did", vbuf));
+            }
+            if !self.links.is_empty() {
+                let mut vbuf = Vec::new();
+                crate::cbor::Encoder::new(&mut vbuf).encode_array_header(self.links.len() as u64)?;
+                for item in &self.links {
+                    item.encode_cbor(&mut vbuf)?;
+                }
+                pairs.push(("links", vbuf));
             }
             if self.avatar.is_some() {
                 let mut vbuf = Vec::new();
@@ -9613,6 +10115,7 @@ impl ActorDefsProfileViewDetailed {
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
         let mut field_did: Option<crate::syntax::Did> = None;
+        let mut field_links: Vec<ActorDefsProfileLinkView> = Vec::new();
         let mut field_avatar: Option<String> = None;
         let mut field_banner: Option<String> = None;
         let mut field_handle: Option<crate::syntax::Handle> = None;
@@ -9648,6 +10151,16 @@ impl ActorDefsProfileViewDetailed {
                         );
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "links" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Array(items) = value {
+                        for item in items {
+                            field_links.push(ActorDefsProfileLinkView::from_cbor_value(item)?);
+                        }
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
                     }
                 }
                 "avatar" => {
@@ -9841,6 +10354,7 @@ impl ActorDefsProfileViewDetailed {
                 crate::cbor::CborError::InvalidCbor("missing required field 'did'".into())
             })?,
             debug: Default::default(),
+            links: field_links,
             avatar: field_avatar,
             banner: field_banner,
             handle: field_handle.ok_or_else(|| {
@@ -9877,6 +10391,7 @@ impl ActorDefsProfileViewDetailed {
         };
 
         let mut field_did: Option<crate::syntax::Did> = None;
+        let mut field_links: Vec<ActorDefsProfileLinkView> = Vec::new();
         let mut field_avatar: Option<String> = None;
         let mut field_banner: Option<String> = None;
         let mut field_handle: Option<crate::syntax::Handle> = None;
@@ -9910,6 +10425,15 @@ impl ActorDefsProfileViewDetailed {
                         );
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "links" => {
+                    if let crate::cbor::Value::Array(items) = value {
+                        for item in items {
+                            field_links.push(ActorDefsProfileLinkView::from_cbor_value(item)?);
+                        }
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
                     }
                 }
                 "avatar" => {
@@ -10076,6 +10600,7 @@ impl ActorDefsProfileViewDetailed {
                 crate::cbor::CborError::InvalidCbor("missing required field 'did'".into())
             })?,
             debug: Default::default(),
+            links: field_links,
             avatar: field_avatar,
             banner: field_banner,
             handle: field_handle.ok_or_else(|| {
@@ -10108,6 +10633,7 @@ impl ActorDefsProfileViewDetailed {
 pub struct ActorDefsProfileViewDetailedCborView<'a> {
     pub did: crate::syntax::Did,
     pub debug: serde_json::Value,
+    pub links: Vec<ActorDefsProfileLinkView>,
     pub avatar: Option<&'a str>,
     pub banner: Option<&'a str>,
     pub handle: crate::syntax::Handle,
@@ -10145,6 +10671,7 @@ impl<'a> ActorDefsProfileViewDetailedCborView<'a> {
         Ok(ActorDefsProfileViewDetailed {
             did: self.did.clone(),
             debug: self.debug.clone(),
+            links: self.links.clone(),
             avatar: self.avatar.as_ref().map(|value| (*value).to_owned()),
             banner: self.banner.as_ref().map(|value| (*value).to_owned()),
             handle: self.handle.clone(),
@@ -10206,6 +10733,7 @@ impl<'a> ActorDefsProfileViewDetailedCborView<'a> {
     ) -> Result<Self, crate::cbor::CborError> {
         let start = decoder.position();
         let mut field_did: Option<crate::syntax::Did> = None;
+        let mut field_links: Vec<ActorDefsProfileLinkView> = Vec::new();
         let mut field_avatar: Option<&'a str> = None;
         let mut field_banner: Option<&'a str> = None;
         let mut field_handle: Option<crate::syntax::Handle> = None;
@@ -10239,6 +10767,17 @@ impl<'a> ActorDefsProfileViewDetailedCborView<'a> {
                 );
             } else {
                 return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x6c\x69\x6e\x6b\x73", |decoder| {
+            let value = decoder.decode()?;
+            if let crate::cbor::Value::Array(items) = value {
+                for item in items {
+                    field_links.push(ActorDefsProfileLinkView::from_cbor_value(item)?);
+                }
+            } else {
+                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
             }
             Ok(())
         })?;
@@ -10423,6 +10962,16 @@ impl<'a> ActorDefsProfileViewDetailedCborView<'a> {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
+                b"links" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Array(items) = value {
+                        for item in items {
+                            field_links.push(ActorDefsProfileLinkView::from_cbor_value(item)?);
+                        }
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    }
+                }
                 b"avatar" => {
                     field_avatar = Some(decoder.text()?);
                 }
@@ -10581,6 +11130,7 @@ impl<'a> ActorDefsProfileViewDetailedCborView<'a> {
                 crate::cbor::CborError::InvalidCbor("missing required field 'did'".into())
             })?,
             debug: Default::default(),
+            links: field_links,
             avatar: field_avatar,
             banner: field_banner,
             handle: field_handle.ok_or_else(|| {

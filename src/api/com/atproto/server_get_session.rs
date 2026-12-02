@@ -6,6 +6,7 @@ pub struct ServerGetSessionOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<bool>,
     pub did: crate::syntax::Did,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub did_doc: serde_json::Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,

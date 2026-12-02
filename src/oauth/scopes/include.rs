@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::syntax::{self, Field, Param, Syntax};
-use super::{InvalidScope, RepoPermission, RpcPermission};
+use super::{InvalidScope, RepoPermission, RpcPermission, SpacePermission};
 
 /// An `include:` scope: a request for the permissions of a lexicon
 /// [`PermissionSet`], optionally with a service `aud` that the set's `rpc`
@@ -63,6 +63,7 @@ const FIELDS: &[Field] = &[
 pub enum IncludedPermission {
     Repo(RepoPermission),
     Rpc(RpcPermission),
+    Space(SpacePermission),
 }
 
 impl fmt::Display for IncludedPermission {
@@ -70,6 +71,7 @@ impl fmt::Display for IncludedPermission {
         match self {
             IncludedPermission::Repo(p) => p.fmt(f),
             IncludedPermission::Rpc(p) => p.fmt(f),
+            IncludedPermission::Space(p) => p.fmt(f),
         }
     }
 }
@@ -96,7 +98,7 @@ impl IncludeScope {
     /// The permissions this scope grants, given the resolved permission set
     /// for [`nsid`](Self::nsid).
     ///
-    /// Only `repo` and `rpc` permissions within the set's namespace are
+    /// Only `repo`, `rpc`, and `space` permissions within the set's namespace are
     /// granted. Permissions that are invalid, for other resources, or outside
     /// the namespace are skipped, as are `rpc` permissions naming a specific
     /// `aud` (they may only use `*` or `inheritAud`).
@@ -130,6 +132,7 @@ impl IncludeScope {
         let mut syntax = Syntax::from_lexicon(&permission.params);
         let included = match permission.resource.as_str() {
             "repo" => IncludedPermission::Repo(RepoPermission::from_syntax(&syntax)?),
+            "space" => IncludedPermission::Space(SpacePermission::from_syntax(&syntax)?),
             "rpc" => {
                 let aud = permission.params.get("aud");
                 if aud.is_some_and(|aud| aud != "*") {
@@ -152,6 +155,9 @@ impl IncludeScope {
                 .iter()
                 .all(|c| self.is_parent_authority_of(c)),
             IncludedPermission::Rpc(p) => p.lxm().iter().all(|l| self.is_parent_authority_of(l)),
+            // Only the space type is authority-checked; collections may live under a
+            // different authority.
+            IncludedPermission::Space(p) => self.is_parent_authority_of(p.space_type()),
         };
         allowed.then_some(included)
     }
@@ -598,5 +604,43 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn includes_space_permissions_with_parent_authority_check() {
+        let set: PermissionSet = serde_json::from_value(json!({
+            "type": "permission-set",
+            "permissions": [
+                {
+                    "type": "permission",
+                    "resource": "space",
+                    "spaceType": "com.example.calendar.space",
+                    "authority": "*",
+                    "collection": ["app.bsky.feed.post"],
+                    "action": ["read", "create"],
+                },
+                {
+                    "type": "permission",
+                    "resource": "space",
+                    "spaceType": "org.other.space",
+                    "authority": "*",
+                },
+                {
+                    "type": "permission",
+                    "resource": "space",
+                    "spaceType": "*",
+                    "authority": "*",
+                },
+            ],
+        }))
+        .unwrap();
+
+        let include: IncludeScope = "include:com.example.calendar.auth".parse().unwrap();
+        assert_eq!(
+            include.to_scopes(&set),
+            [
+                "space:com.example.calendar.space?authority=*&collection=app.bsky.feed.post&action=read&action=create"
+            ]
+        );
     }
 }

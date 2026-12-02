@@ -1808,7 +1808,7 @@ impl<'a> ConvoDefsDeletedMessageViewCborView<'a> {
 }
 
 /// ConvoDefsDirectConvo object from chat.bsky.convo.defs.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvoDefsDirectConvo {
     /// Extra fields not defined in the schema (JSON).
@@ -13399,7 +13399,7 @@ impl<'a> ConvoDefsMessageAndReactionViewCborView<'a> {
 }
 
 /// ConvoDefsMessageBeforeUserJoinedGroupView — Placeholder embedded in place of a reply's parent message when that parent was sent before the viewer joined the group convo. The viewer has no access to that history, so no message data is carried.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvoDefsMessageBeforeUserJoinedGroupView {
     /// Extra fields not defined in the schema (JSON).
@@ -16620,7 +16620,7 @@ impl<'a> ConvoDefsSystemMessageDataAddMemberCborView<'a> {
 }
 
 /// ConvoDefsSystemMessageDataCreateJoinLink — System message indicating the group join link was created.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvoDefsSystemMessageDataCreateJoinLink {
     /// Extra fields not defined in the schema (JSON).
@@ -16781,7 +16781,7 @@ impl<'a> ConvoDefsSystemMessageDataCreateJoinLinkCborView<'a> {
 }
 
 /// ConvoDefsSystemMessageDataDisableJoinLink — System message indicating the group join link was disabled.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvoDefsSystemMessageDataDisableJoinLink {
     /// Extra fields not defined in the schema (JSON).
@@ -17199,7 +17199,7 @@ impl<'a> ConvoDefsSystemMessageDataEditGroupCborView<'a> {
 }
 
 /// ConvoDefsSystemMessageDataEditJoinLink — System message indicating the group join link was edited.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvoDefsSystemMessageDataEditJoinLink {
     /// Extra fields not defined in the schema (JSON).
@@ -17360,7 +17360,7 @@ impl<'a> ConvoDefsSystemMessageDataEditJoinLinkCborView<'a> {
 }
 
 /// ConvoDefsSystemMessageDataEnableJoinLink — System message indicating the group join link was enabled.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvoDefsSystemMessageDataEnableJoinLink {
     /// Extra fields not defined in the schema (JSON).

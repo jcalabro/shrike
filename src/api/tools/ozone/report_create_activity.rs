@@ -14,6 +14,9 @@ pub struct ReportCreateActivityInput {
     /// Set true when this activity is triggered by an automated process. Defaults to false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_automated: Option<bool>,
+    /// Optional metadata for the report activities. Lifecycle and resolution fields are controlled by the service.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub meta: serde_json::Value,
     /// Optional public-facing note, potentially visible to the reporter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_note: Option<String>,

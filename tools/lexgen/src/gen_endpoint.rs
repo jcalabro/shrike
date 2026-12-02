@@ -106,6 +106,13 @@ pub fn gen_procedure(
     let mut out = String::new();
     let mut extras = Vec::new();
 
+    // Optional query params for procedure
+    let has_params = proc.parameters.is_some();
+    if let Some(params) = &proc.parameters {
+        let params_code = gen_params_struct(ctx, &type_name, params)?;
+        extras.push(params_code);
+    }
+
     // Input type
     let has_input = proc.input.as_ref().is_some_and(|i| i.schema.is_some());
     let is_blob_input = proc
@@ -120,6 +127,10 @@ pub fn gen_procedure(
 
     // Output type
     let has_output = proc.output.as_ref().is_some_and(|o| o.schema.is_some());
+    let has_binary_output = proc
+        .output
+        .as_ref()
+        .is_some_and(|o| o.schema.is_none() && !o.encoding.is_empty());
 
     if let Some(output) = &proc.output {
         let output_extras = gen_body_type(ctx, &type_name, "Output", output)?;
@@ -133,6 +144,9 @@ pub fn gen_procedure(
     }
 
     let mut args = String::from("client: &crate::xrpc::Client");
+    if has_params {
+        write!(args, ", params: &{type_name}Params").ok();
+    }
     if has_input {
         write!(args, ", input: &{type_name}Input").ok();
     } else if is_blob_input {
@@ -141,6 +155,8 @@ pub fn gen_procedure(
 
     let return_type = if has_output {
         format!("Result<{type_name}Output, crate::xrpc::Error>")
+    } else if has_binary_output {
+        "Result<Vec<u8>, crate::xrpc::Error>".to_string()
     } else {
         "Result<(), crate::xrpc::Error>".to_string()
     };
@@ -153,43 +169,77 @@ pub fn gen_procedure(
     .ok();
 
     if is_blob_input {
+        let params_val = if has_params { "params" } else { "&()" };
         if has_output {
-            writeln!(
-                out,
-                "    let v = client.procedure_raw({:?}, body, content_type).await?;",
-                ctx.schema.id
-            )
-            .ok();
+            let call = if has_params {
+                format!(
+                    "client.procedure_raw_with_params({:?}, params, body, content_type).await?",
+                    ctx.schema.id
+                )
+            } else {
+                format!(
+                    "client.procedure_raw({:?}, body, content_type).await?",
+                    ctx.schema.id
+                )
+            };
+            writeln!(out, "    let v = {call};").ok();
             writeln!(
                 out,
                 "    serde_json::from_value(v).map_err(|e| crate::xrpc::Error::Xrpc {{ status: 0, error: \"DeserializationError\".to_string(), message: e.to_string() }})"
             )
             .ok();
-        } else {
+        } else if has_binary_output {
             writeln!(
                 out,
-                "    let _ = client.procedure_raw({:?}, body, content_type).await?;",
+                "    client.procedure_raw_bytes_with_params({:?}, {params_val}, body, content_type).await",
                 ctx.schema.id
             )
             .ok();
+        } else {
+            let call = if has_params {
+                format!(
+                    "client.procedure_raw_with_params({:?}, params, body, content_type).await?",
+                    ctx.schema.id
+                )
+            } else {
+                format!(
+                    "client.procedure_raw({:?}, body, content_type).await?",
+                    ctx.schema.id
+                )
+            };
+            writeln!(out, "    let _ = {call};").ok();
             writeln!(out, "    Ok(())").ok();
         }
     } else {
         let input_val = if has_input { "input" } else { "&()" };
+        let params_val = if has_params { "params" } else { "&()" };
         if has_output {
+            let call = if has_params {
+                format!(
+                    "client.procedure_with_params({:?}, params, {input_val}).await",
+                    ctx.schema.id
+                )
+            } else {
+                format!("client.procedure({:?}, {input_val}).await", ctx.schema.id)
+            };
+            writeln!(out, "    {call}").ok();
+        } else if has_binary_output {
             writeln!(
                 out,
-                "    client.procedure({:?}, {input_val}).await",
+                "    client.procedure_bytes_with_params({:?}, {params_val}, {input_val}).await",
                 ctx.schema.id
             )
             .ok();
         } else {
-            writeln!(
-                out,
-                "    let _: serde_json::Value = client.procedure({:?}, {input_val}).await?;",
-                ctx.schema.id
-            )
-            .ok();
+            let call = if has_params {
+                format!(
+                    "client.procedure_with_params({:?}, params, {input_val}).await",
+                    ctx.schema.id
+                )
+            } else {
+                format!("client.procedure({:?}, {input_val}).await", ctx.schema.id)
+            };
+            writeln!(out, "    let _: serde_json::Value = {call}?;").ok();
             writeln!(out, "    Ok(())").ok();
         }
     }
@@ -355,6 +405,7 @@ fn gen_endpoint_object(
         let json_name_str: &str = json_name;
         let field_schema = &obj.properties[json_name_str];
         let is_required = required.contains(json_name_str) && !nullable.contains(json_name_str);
+        let is_nullable = required.contains(json_name_str) && nullable.contains(json_name_str);
 
         let rust_field = util::rust_field_name(json_name_str);
         let (rust_type, field_extras) = gen_struct::resolve_field_type(
@@ -386,10 +437,26 @@ fn gen_endpoint_object(
                 write!(out, ", rename = {json_name_str:?}").ok();
             }
             writeln!(out, ")]").ok();
+        } else if is_option && is_nullable {
+            write!(out, "    #[serde(default").ok();
+            if needs_rename {
+                write!(out, ", rename = {json_name_str:?}").ok();
+            }
+            writeln!(out, ")]").ok();
         } else if is_option {
             write!(
                 out,
                 "    #[serde(default, skip_serializing_if = \"Option::is_none\""
+            )
+            .ok();
+            if needs_rename {
+                write!(out, ", rename = {json_name_str:?}").ok();
+            }
+            writeln!(out, ")]").ok();
+        } else if rust_type == "serde_json::Value" && !is_required {
+            write!(
+                out,
+                "    #[serde(default, skip_serializing_if = \"serde_json::Value::is_null\""
             )
             .ok();
             if needs_rename {

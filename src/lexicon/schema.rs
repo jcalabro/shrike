@@ -46,9 +46,66 @@ pub enum Def {
     BytesDef(BytesTypeDef),
     #[serde(rename = "array")]
     ArrayDef(ArrayTypeDef),
+    #[serde(rename = "space")]
+    Space(SpaceDef),
+    #[serde(rename = "permission-set")]
+    PermissionSet(PermissionSetDef),
     /// A definition type not yet modelled (e.g. future lexicon extensions).
     #[serde(other)]
     Unknown,
+}
+
+/// A space type declaration (`"type": "space"`, primary `defs.main` only).
+#[derive(Debug, Clone, Deserialize)]
+pub struct SpaceDef {
+    /// Human-readable description of this space type.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Recommended space key type (e.g., `"tid"`, `"any"`, `"literal:self"`).
+    pub key: String,
+    /// Human-readable display title (1..=64 UTF-8 bytes when present).
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Localized titles keyed by BCP 47 language tag.
+    #[serde(default, rename = "title:lang")]
+    pub title_lang: Option<HashMap<String, String>>,
+    /// Recommended record collection NSIDs for this space type.
+    pub collections: Vec<String>,
+}
+
+/// A permission set definition (`"type": "permission-set"`, primary `defs.main` only).
+#[derive(Debug, Clone, Deserialize)]
+pub struct PermissionSetDef {
+    /// Developer-facing description.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Human-readable title.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Localized titles keyed by BCP 47 language tag.
+    #[serde(default, rename = "title:lang")]
+    pub title_lang: Option<HashMap<String, String>>,
+    /// Human-readable detail text.
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// Localized detail text keyed by BCP 47 language tag.
+    #[serde(default, rename = "detail:lang")]
+    pub detail_lang: Option<HashMap<String, String>>,
+    /// Permissions included in this set.
+    #[serde(default)]
+    pub permissions: Vec<PermissionDef>,
+}
+
+/// A single permission entry inside a [`PermissionSetDef`].
+#[derive(Debug, Clone, Deserialize)]
+pub struct PermissionDef {
+    /// Must be `"permission"`.
+    pub r#type: String,
+    /// Resource kind (e.g., `"repo"`, `"rpc"`, `"space"`, `"blob"`, `"account"`, `"identity"`).
+    pub resource: String,
+    /// Resource-specific parameters.
+    #[serde(flatten)]
+    pub params: HashMap<String, serde_json::Value>,
 }
 
 /// A record definition — the main type for AT Protocol records.

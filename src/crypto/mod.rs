@@ -9,7 +9,7 @@ pub mod k256_impl;
 pub mod p256_impl;
 pub mod signature;
 
-pub use did_key::parse_did_key;
+pub use did_key::{parse_did_key, parse_multibase_key, parse_p256_did_key};
 pub use k256_impl::{K256SigningKey, K256VerifyingKey};
 pub use p256_impl::{P256SigningKey, P256VerifyingKey};
 pub use signature::Signature;

@@ -881,685 +881,6 @@ impl<'a> ModerationDefsAccountHostingCborView<'a> {
     }
 }
 
-/// ModerationDefsAccountStats — Statistics about a particular account subject
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModerationDefsAccountStats {
-    /// Total number of appeals against a moderation action on the account
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub appeal_count: Option<i64>,
-    /// Number of times the account was escalated
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub escalate_count: Option<i64>,
-    /// Total number of reports on the account
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub report_count: Option<i64>,
-    /// Number of times the account was suspended
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suspend_count: Option<i64>,
-    /// Number of times the account was taken down
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub takedown_count: Option<i64>,
-    /// Extra fields not defined in the schema (JSON).
-    #[serde(flatten)]
-    pub extra: std::collections::HashMap<String, serde_json::Value>,
-    /// Extra fields not defined in the schema (CBOR).
-    #[serde(skip)]
-    pub extra_cbor: Vec<(String, Vec<u8>)>,
-}
-
-impl ModerationDefsAccountStats {
-    pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
-        self.encode_cbor(&mut buf)?;
-        Ok(buf)
-    }
-
-    pub fn encode_cbor(&self, buf: &mut Vec<u8>) -> Result<(), crate::cbor::CborError> {
-        if self.extra_cbor.is_empty() {
-            // Fast path: no extra fields to merge.
-            let mut count = 0u64;
-            if self.appeal_count.is_some() {
-                count += 1;
-            }
-            if self.report_count.is_some() {
-                count += 1;
-            }
-            if self.suspend_count.is_some() {
-                count += 1;
-            }
-            if self.escalate_count.is_some() {
-                count += 1;
-            }
-            if self.takedown_count.is_some() {
-                count += 1;
-            }
-            crate::cbor::Encoder::new(&mut *buf).encode_map_header(count)?;
-            if self.appeal_count.is_some() {
-                crate::cbor::Encoder::new(&mut *buf).encode_text("appealCount")?;
-                if let Some(ref val) = self.appeal_count {
-                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
-                }
-            }
-            if self.report_count.is_some() {
-                crate::cbor::Encoder::new(&mut *buf).encode_text("reportCount")?;
-                if let Some(ref val) = self.report_count {
-                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
-                }
-            }
-            if self.suspend_count.is_some() {
-                crate::cbor::Encoder::new(&mut *buf).encode_text("suspendCount")?;
-                if let Some(ref val) = self.suspend_count {
-                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
-                }
-            }
-            if self.escalate_count.is_some() {
-                crate::cbor::Encoder::new(&mut *buf).encode_text("escalateCount")?;
-                if let Some(ref val) = self.escalate_count {
-                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
-                }
-            }
-            if self.takedown_count.is_some() {
-                crate::cbor::Encoder::new(&mut *buf).encode_text("takedownCount")?;
-                if let Some(ref val) = self.takedown_count {
-                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
-                }
-            }
-        } else {
-            // Slow path: merge known fields with extra_cbor, sort, encode.
-            let mut pairs: Vec<(&str, Vec<u8>)> = Vec::new();
-            if self.appeal_count.is_some() {
-                let mut vbuf = Vec::new();
-                if let Some(ref val) = self.appeal_count {
-                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
-                }
-                pairs.push(("appealCount", vbuf));
-            }
-            if self.report_count.is_some() {
-                let mut vbuf = Vec::new();
-                if let Some(ref val) = self.report_count {
-                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
-                }
-                pairs.push(("reportCount", vbuf));
-            }
-            if self.suspend_count.is_some() {
-                let mut vbuf = Vec::new();
-                if let Some(ref val) = self.suspend_count {
-                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
-                }
-                pairs.push(("suspendCount", vbuf));
-            }
-            if self.escalate_count.is_some() {
-                let mut vbuf = Vec::new();
-                if let Some(ref val) = self.escalate_count {
-                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
-                }
-                pairs.push(("escalateCount", vbuf));
-            }
-            if self.takedown_count.is_some() {
-                let mut vbuf = Vec::new();
-                if let Some(ref val) = self.takedown_count {
-                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
-                }
-                pairs.push(("takedownCount", vbuf));
-            }
-            for (k, v) in &self.extra_cbor {
-                pairs.push((k.as_str(), v.clone()));
-            }
-            pairs.sort_by(|a, b| crate::cbor::cbor_key_cmp(a.0, b.0));
-            crate::cbor::Encoder::new(&mut *buf).encode_map_header(pairs.len() as u64)?;
-            for (k, v) in &pairs {
-                crate::cbor::Encoder::new(&mut *buf).encode_text(k)?;
-                buf.extend_from_slice(v);
-            }
-        }
-        Ok(())
-    }
-
-    pub fn from_cbor(data: &[u8]) -> Result<Self, crate::cbor::CborError> {
-        let mut decoder = crate::cbor::Decoder::new(data);
-        let result = Self::decode_cbor(&mut decoder)?;
-        if !decoder.is_empty() {
-            return Err(crate::cbor::CborError::InvalidCbor("trailing data".into()));
-        }
-        Ok(result)
-    }
-
-    pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        let mut field_appeal_count: Option<i64> = None;
-        let mut field_report_count: Option<i64> = None;
-        let mut field_suspend_count: Option<i64> = None;
-        let mut field_escalate_count: Option<i64> = None;
-        let mut field_takedown_count: Option<i64> = None;
-        let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
-
-        let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
-            match key {
-                "appealCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_appeal_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_appeal_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                "reportCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_report_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_report_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                "suspendCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_suspend_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_suspend_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                "escalateCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_escalate_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_escalate_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                "takedownCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_takedown_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_takedown_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
-                }
-            }
-            Ok(())
-        }) {
-            result?;
-        }
-
-        Ok(ModerationDefsAccountStats {
-            appeal_count: field_appeal_count,
-            report_count: field_report_count,
-            suspend_count: field_suspend_count,
-            escalate_count: field_escalate_count,
-            takedown_count: field_takedown_count,
-            extra: std::collections::HashMap::new(),
-            extra_cbor,
-        })
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn from_cbor_value(
-        val: crate::cbor::Value<'_>,
-    ) -> Result<Self, crate::cbor::CborError> {
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => return Err(crate::cbor::CborError::InvalidCbor("expected map".into())),
-        };
-
-        let mut field_appeal_count: Option<i64> = None;
-        let mut field_report_count: Option<i64> = None;
-        let mut field_suspend_count: Option<i64> = None;
-        let mut field_escalate_count: Option<i64> = None;
-        let mut field_takedown_count: Option<i64> = None;
-        let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
-
-        for (key, value) in entries {
-            match key {
-                "appealCount" => match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_appeal_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_appeal_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                },
-                "reportCount" => match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_report_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_report_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                },
-                "suspendCount" => match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_suspend_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_suspend_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                },
-                "escalateCount" => match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_escalate_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_escalate_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                },
-                "takedownCount" => match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_takedown_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_takedown_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                },
-                _ => {
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
-                }
-            }
-        }
-
-        Ok(ModerationDefsAccountStats {
-            appeal_count: field_appeal_count,
-            report_count: field_report_count,
-            suspend_count: field_suspend_count,
-            escalate_count: field_escalate_count,
-            takedown_count: field_takedown_count,
-            extra: std::collections::HashMap::new(),
-            extra_cbor,
-        })
-    }
-}
-
-/// A validated CBOR view. Borrowed fields cannot outlive the input.
-#[derive(Debug)]
-pub struct ModerationDefsAccountStatsCborView<'a> {
-    pub appeal_count: Option<i64>,
-    pub report_count: Option<i64>,
-    pub suspend_count: Option<i64>,
-    pub escalate_count: Option<i64>,
-    pub takedown_count: Option<i64>,
-    pub extra_cbor: Vec<(&'a str, &'a [u8])>,
-    raw_cbor: &'a [u8],
-}
-impl<'a> ModerationDefsAccountStatsCborView<'a> {
-    #[inline]
-    pub fn from_cbor(data: &'a [u8]) -> Result<Self, crate::cbor::CborError> {
-        let mut decoder = crate::cbor::Decoder::new(data);
-        let result = Self::decode_cbor(&mut decoder)?;
-        if !decoder.is_empty() {
-            return Err(crate::cbor::CborError::InvalidCbor("trailing data".into()));
-        }
-        Ok(result)
-    }
-    pub fn to_owned(&self) -> Result<ModerationDefsAccountStats, crate::cbor::CborError> {
-        Ok(ModerationDefsAccountStats {
-            appeal_count: self.appeal_count,
-            report_count: self.report_count,
-            suspend_count: self.suspend_count,
-            escalate_count: self.escalate_count,
-            takedown_count: self.takedown_count,
-            extra: std::collections::HashMap::new(),
-            extra_cbor: self
-                .extra_cbor
-                .iter()
-                .map(|(key, value)| ((*key).to_owned(), value.to_vec()))
-                .collect(),
-        })
-    }
-    /// The original input, unaffected by changes to public view fields.
-    pub fn original_cbor(&self) -> &'a [u8] {
-        self.raw_cbor
-    }
-    #[inline]
-    pub fn decode_cbor(
-        decoder: &mut crate::cbor::Decoder<'a>,
-    ) -> Result<Self, crate::cbor::CborError> {
-        let start = decoder.position();
-        let mut field_appeal_count: Option<i64> = None;
-        let mut field_report_count: Option<i64> = None;
-        let mut field_suspend_count: Option<i64> = None;
-        let mut field_escalate_count: Option<i64> = None;
-        let mut field_takedown_count: Option<i64> = None;
-        let mut extra_cbor = Vec::new();
-        let mut entries = decoder.map_entries()?;
-        entries.try_field(
-            b"\x6b\x61\x70\x70\x65\x61\x6c\x43\x6f\x75\x6e\x74",
-            |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_appeal_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_appeal_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        entries.try_field(
-            b"\x6b\x72\x65\x70\x6f\x72\x74\x43\x6f\x75\x6e\x74",
-            |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_report_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_report_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        entries.try_field(
-            b"\x6c\x73\x75\x73\x70\x65\x6e\x64\x43\x6f\x75\x6e\x74",
-            |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_suspend_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_suspend_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        entries.try_field(
-            b"\x6d\x65\x73\x63\x61\x6c\x61\x74\x65\x43\x6f\x75\x6e\x74",
-            |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_escalate_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_escalate_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        entries.try_field(
-            b"\x6d\x74\x61\x6b\x65\x64\x6f\x77\x6e\x43\x6f\x75\x6e\x74",
-            |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_takedown_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_takedown_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        while let Some(result) = entries.next_raw(|key, decoder| {
-            match key {
-                b"appealCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_appeal_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_appeal_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                b"reportCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_report_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_report_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                b"suspendCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_suspend_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_suspend_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                b"escalateCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_escalate_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_escalate_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                b"takedownCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_takedown_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_takedown_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
-                    let start = decoder.position();
-                    let _ = decoder.decode()?;
-                    extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
-                }
-            }
-            Ok(())
-        }) {
-            result?;
-        }
-        drop(entries);
-        Ok(Self {
-            appeal_count: field_appeal_count,
-            report_count: field_report_count,
-            suspend_count: field_suspend_count,
-            escalate_count: field_escalate_count,
-            takedown_count: field_takedown_count,
-            extra_cbor,
-            raw_cbor: &decoder.raw_input()[start..decoder.position()],
-        })
-    }
-}
-
 /// ModerationDefsAccountStrike — Strike information for an account
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -8200,6 +7521,16 @@ impl<'a> ModerationDefsModEventPriorityScoreCborView<'a> {
 #[serde(rename_all = "camelCase")]
 pub struct ModerationDefsModEventReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appeal_action_id: Option<i64>,
+    /// Action reference type recorded when this appeal was submitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appeal_action_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appeal_label: Option<String>,
+    /// Moderator who submitted this appeal on behalf of the affected account. Returned by moderator event APIs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appeal_submitted_by: Option<crate::syntax::Did>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
     /// Set to true if the reporter was muted from reporting at the time of the event. These reports won't impact the reviewState of the subject.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -8227,7 +7558,19 @@ impl ModerationDefsModEventReport {
             if self.comment.is_some() {
                 count += 1;
             }
+            if self.appeal_label.is_some() {
+                count += 1;
+            }
+            if self.appeal_action_id.is_some() {
+                count += 1;
+            }
             if self.is_reporter_muted.is_some() {
+                count += 1;
+            }
+            if self.appeal_action_type.is_some() {
+                count += 1;
+            }
+            if self.appeal_submitted_by.is_some() {
                 count += 1;
             }
             crate::cbor::Encoder::new(&mut *buf).encode_map_header(count)?;
@@ -8239,10 +7582,34 @@ impl ModerationDefsModEventReport {
             }
             crate::cbor::Encoder::new(&mut *buf).encode_text("reportType")?;
             crate::cbor::Encoder::new(&mut *buf).encode_text(&self.report_type)?;
+            if self.appeal_label.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("appealLabel")?;
+                if let Some(ref val) = self.appeal_label {
+                    crate::cbor::Encoder::new(&mut *buf).encode_text(val)?;
+                }
+            }
+            if self.appeal_action_id.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("appealActionId")?;
+                if let Some(ref val) = self.appeal_action_id {
+                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
+                }
+            }
             if self.is_reporter_muted.is_some() {
                 crate::cbor::Encoder::new(&mut *buf).encode_text("isReporterMuted")?;
                 if let Some(ref val) = self.is_reporter_muted {
                     crate::cbor::Encoder::new(&mut *buf).encode_bool(*val)?;
+                }
+            }
+            if self.appeal_action_type.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("appealActionType")?;
+                if let Some(ref val) = self.appeal_action_type {
+                    crate::cbor::Encoder::new(&mut *buf).encode_text(val)?;
+                }
+            }
+            if self.appeal_submitted_by.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("appealSubmittedBy")?;
+                if let Some(ref val) = self.appeal_submitted_by {
+                    crate::cbor::Encoder::new(&mut *buf).encode_text(val.as_str())?;
                 }
             }
         } else {
@@ -8260,12 +7627,40 @@ impl ModerationDefsModEventReport {
                 crate::cbor::Encoder::new(&mut vbuf).encode_text(&self.report_type)?;
                 pairs.push(("reportType", vbuf));
             }
+            if self.appeal_label.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.appeal_label {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_text(val)?;
+                }
+                pairs.push(("appealLabel", vbuf));
+            }
+            if self.appeal_action_id.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.appeal_action_id {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
+                }
+                pairs.push(("appealActionId", vbuf));
+            }
             if self.is_reporter_muted.is_some() {
                 let mut vbuf = Vec::new();
                 if let Some(ref val) = self.is_reporter_muted {
                     crate::cbor::Encoder::new(&mut vbuf).encode_bool(*val)?;
                 }
                 pairs.push(("isReporterMuted", vbuf));
+            }
+            if self.appeal_action_type.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.appeal_action_type {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_text(val)?;
+                }
+                pairs.push(("appealActionType", vbuf));
+            }
+            if self.appeal_submitted_by.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.appeal_submitted_by {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_text(val.as_str())?;
+                }
+                pairs.push(("appealSubmittedBy", vbuf));
             }
             for (k, v) in &self.extra_cbor {
                 pairs.push((k.as_str(), v.clone()));
@@ -8293,7 +7688,11 @@ impl ModerationDefsModEventReport {
         let mut field_comment: Option<String> = None;
         let mut field_report_type: Option<crate::api::com::atproto::ModerationDefsReasonType> =
             None;
+        let mut field_appeal_label: Option<String> = None;
+        let mut field_appeal_action_id: Option<i64> = None;
         let mut field_is_reporter_muted: Option<bool> = None;
+        let mut field_appeal_action_type: Option<String> = None;
+        let mut field_appeal_submitted_by: Option<crate::syntax::Did> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
@@ -8315,12 +7714,59 @@ impl ModerationDefsModEventReport {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
+                "appealLabel" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_appeal_label = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "appealActionId" => {
+                    let value = decoder.decode()?;
+                    match value {
+                        crate::cbor::Value::Unsigned(n) => {
+                            field_appeal_action_id = Some(i64::try_from(n).map_err(|_| {
+                                crate::cbor::CborError::InvalidCbor(
+                                    "integer out of i64 range".into(),
+                                )
+                            })?);
+                        }
+                        crate::cbor::Value::Signed(n) => {
+                            field_appeal_action_id = Some(n);
+                        }
+                        _ => {
+                            return Err(crate::cbor::CborError::InvalidCbor(
+                                "expected integer".into(),
+                            ));
+                        }
+                    }
+                }
                 "isReporterMuted" => {
                     let value = decoder.decode()?;
                     if let crate::cbor::Value::Bool(b) = value {
                         field_is_reporter_muted = Some(b);
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
+                    }
+                }
+                "appealActionType" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_appeal_action_type = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "appealSubmittedBy" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_appeal_submitted_by = Some(
+                            crate::syntax::Did::try_from(s)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
                 _ => {
@@ -8339,7 +7785,11 @@ impl ModerationDefsModEventReport {
             report_type: field_report_type.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'reportType'".into())
             })?,
+            appeal_label: field_appeal_label,
+            appeal_action_id: field_appeal_action_id,
             is_reporter_muted: field_is_reporter_muted,
+            appeal_action_type: field_appeal_action_type,
+            appeal_submitted_by: field_appeal_submitted_by,
             extra: std::collections::HashMap::new(),
             extra_cbor,
         })
@@ -8357,7 +7807,11 @@ impl ModerationDefsModEventReport {
         let mut field_comment: Option<String> = None;
         let mut field_report_type: Option<crate::api::com::atproto::ModerationDefsReasonType> =
             None;
+        let mut field_appeal_label: Option<String> = None;
+        let mut field_appeal_action_id: Option<i64> = None;
         let mut field_is_reporter_muted: Option<bool> = None;
+        let mut field_appeal_action_type: Option<String> = None;
+        let mut field_appeal_submitted_by: Option<crate::syntax::Did> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         for (key, value) in entries {
@@ -8376,11 +7830,50 @@ impl ModerationDefsModEventReport {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
+                "appealLabel" => {
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_appeal_label = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "appealActionId" => match value {
+                    crate::cbor::Value::Unsigned(n) => {
+                        field_appeal_action_id = Some(i64::try_from(n).map_err(|_| {
+                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
+                        })?);
+                    }
+                    crate::cbor::Value::Signed(n) => {
+                        field_appeal_action_id = Some(n);
+                    }
+                    _ => {
+                        return Err(crate::cbor::CborError::InvalidCbor(
+                            "expected integer".into(),
+                        ));
+                    }
+                },
                 "isReporterMuted" => {
                     if let crate::cbor::Value::Bool(b) = value {
                         field_is_reporter_muted = Some(b);
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
+                    }
+                }
+                "appealActionType" => {
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_appeal_action_type = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "appealSubmittedBy" => {
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_appeal_submitted_by = Some(
+                            crate::syntax::Did::try_from(s)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
                 _ => {
@@ -8395,7 +7888,11 @@ impl ModerationDefsModEventReport {
             report_type: field_report_type.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'reportType'".into())
             })?,
+            appeal_label: field_appeal_label,
+            appeal_action_id: field_appeal_action_id,
             is_reporter_muted: field_is_reporter_muted,
+            appeal_action_type: field_appeal_action_type,
+            appeal_submitted_by: field_appeal_submitted_by,
             extra: std::collections::HashMap::new(),
             extra_cbor,
         })
@@ -8407,7 +7904,11 @@ impl ModerationDefsModEventReport {
 pub struct ModerationDefsModEventReportCborView<'a> {
     pub comment: Option<&'a str>,
     pub report_type: &'a str,
+    pub appeal_label: Option<&'a str>,
+    pub appeal_action_id: Option<i64>,
     pub is_reporter_muted: Option<bool>,
+    pub appeal_action_type: Option<&'a str>,
+    pub appeal_submitted_by: Option<crate::syntax::Did>,
     pub extra_cbor: Vec<(&'a str, &'a [u8])>,
     raw_cbor: &'a [u8],
 }
@@ -8425,7 +7926,14 @@ impl<'a> ModerationDefsModEventReportCborView<'a> {
         Ok(ModerationDefsModEventReport {
             comment: self.comment.as_ref().map(|value| (*value).to_owned()),
             report_type: self.report_type.to_owned(),
+            appeal_label: self.appeal_label.as_ref().map(|value| (*value).to_owned()),
+            appeal_action_id: self.appeal_action_id,
             is_reporter_muted: self.is_reporter_muted,
+            appeal_action_type: self
+                .appeal_action_type
+                .as_ref()
+                .map(|value| (*value).to_owned()),
+            appeal_submitted_by: self.appeal_submitted_by.clone(),
             extra: std::collections::HashMap::new(),
             extra_cbor: self
                 .extra_cbor
@@ -8445,7 +7953,11 @@ impl<'a> ModerationDefsModEventReportCborView<'a> {
         let start = decoder.position();
         let mut field_comment: Option<&'a str> = None;
         let mut field_report_type: Option<&'a str> = None;
+        let mut field_appeal_label: Option<&'a str> = None;
+        let mut field_appeal_action_id: Option<i64> = None;
         let mut field_is_reporter_muted: Option<bool> = None;
+        let mut field_appeal_action_type: Option<&'a str> = None;
+        let mut field_appeal_submitted_by: Option<crate::syntax::Did> = None;
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x67\x63\x6f\x6d\x6d\x65\x6e\x74", |decoder| {
@@ -8456,6 +7968,35 @@ impl<'a> ModerationDefsModEventReportCborView<'a> {
             field_report_type = Some(decoder.text()?);
             Ok(())
         })?;
+        entries.try_field(
+            b"\x6b\x61\x70\x70\x65\x61\x6c\x4c\x61\x62\x65\x6c",
+            |decoder| {
+                field_appeal_label = Some(decoder.text()?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6e\x61\x70\x70\x65\x61\x6c\x41\x63\x74\x69\x6f\x6e\x49\x64",
+            |decoder| {
+                let value = decoder.decode()?;
+                match value {
+                    crate::cbor::Value::Unsigned(n) => {
+                        field_appeal_action_id = Some(i64::try_from(n).map_err(|_| {
+                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
+                        })?);
+                    }
+                    crate::cbor::Value::Signed(n) => {
+                        field_appeal_action_id = Some(n);
+                    }
+                    _ => {
+                        return Err(crate::cbor::CborError::InvalidCbor(
+                            "expected integer".into(),
+                        ));
+                    }
+                }
+                Ok(())
+            },
+        )?;
         entries.try_field(
             b"\x6f\x69\x73\x52\x65\x70\x6f\x72\x74\x65\x72\x4d\x75\x74\x65\x64",
             |decoder| {
@@ -8468,6 +8009,28 @@ impl<'a> ModerationDefsModEventReportCborView<'a> {
                 Ok(())
             },
         )?;
+        entries.try_field(
+            b"\x70\x61\x70\x70\x65\x61\x6c\x41\x63\x74\x69\x6f\x6e\x54\x79\x70\x65",
+            |decoder| {
+                field_appeal_action_type = Some(decoder.text()?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x71\x61\x70\x70\x65\x61\x6c\x53\x75\x62\x6d\x69\x74\x74\x65\x64\x42\x79",
+            |decoder| {
+                let value = decoder.decode()?;
+                if let crate::cbor::Value::Text(s) = value {
+                    field_appeal_submitted_by = Some(
+                        crate::syntax::Did::try_from(s)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                } else {
+                    return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                }
+                Ok(())
+            },
+        )?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"comment" => {
@@ -8476,12 +8039,49 @@ impl<'a> ModerationDefsModEventReportCborView<'a> {
                 b"reportType" => {
                     field_report_type = Some(decoder.text()?);
                 }
+                b"appealLabel" => {
+                    field_appeal_label = Some(decoder.text()?);
+                }
+                b"appealActionId" => {
+                    let value = decoder.decode()?;
+                    match value {
+                        crate::cbor::Value::Unsigned(n) => {
+                            field_appeal_action_id = Some(i64::try_from(n).map_err(|_| {
+                                crate::cbor::CborError::InvalidCbor(
+                                    "integer out of i64 range".into(),
+                                )
+                            })?);
+                        }
+                        crate::cbor::Value::Signed(n) => {
+                            field_appeal_action_id = Some(n);
+                        }
+                        _ => {
+                            return Err(crate::cbor::CborError::InvalidCbor(
+                                "expected integer".into(),
+                            ));
+                        }
+                    }
+                }
                 b"isReporterMuted" => {
                     let value = decoder.decode()?;
                     if let crate::cbor::Value::Bool(b) = value {
                         field_is_reporter_muted = Some(b);
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
+                    }
+                }
+                b"appealActionType" => {
+                    field_appeal_action_type = Some(decoder.text()?);
+                }
+                b"appealSubmittedBy" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_appeal_submitted_by = Some(
+                            crate::syntax::Did::try_from(s)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
                 _ => {
@@ -8503,7 +8103,11 @@ impl<'a> ModerationDefsModEventReportCborView<'a> {
             report_type: field_report_type.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'reportType'".into())
             })?,
+            appeal_label: field_appeal_label,
+            appeal_action_id: field_appeal_action_id,
             is_reporter_muted: field_is_reporter_muted,
+            appeal_action_type: field_appeal_action_type,
+            appeal_submitted_by: field_appeal_submitted_by,
             extra_cbor,
             raw_cbor: &decoder.raw_input()[start..decoder.position()],
         })
@@ -8734,6 +8338,9 @@ pub struct ModerationDefsModEventReverseTakedown {
     /// Number of strikes to subtract from the user's strike count. Usually set from the last policy infraction's severity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strike_count: Option<i64>,
+    /// When the strike should expire. If not provided, the strike never expires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strike_expires_at: Option<crate::syntax::Datetime>,
     /// Extra fields not defined in the schema (JSON).
     #[serde(flatten)]
     pub extra: std::collections::HashMap<String, serde_json::Value>,
@@ -8765,6 +8372,9 @@ impl ModerationDefsModEventReverseTakedown {
             if self.severity_level.is_some() {
                 count += 1;
             }
+            if self.strike_expires_at.is_some() {
+                count += 1;
+            }
             crate::cbor::Encoder::new(&mut *buf).encode_map_header(count)?;
             if self.comment.is_some() {
                 crate::cbor::Encoder::new(&mut *buf).encode_text("comment")?;
@@ -8790,6 +8400,12 @@ impl ModerationDefsModEventReverseTakedown {
                 crate::cbor::Encoder::new(&mut *buf).encode_text("severityLevel")?;
                 if let Some(ref val) = self.severity_level {
                     crate::cbor::Encoder::new(&mut *buf).encode_text(val)?;
+                }
+            }
+            if self.strike_expires_at.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("strikeExpiresAt")?;
+                if let Some(ref val) = self.strike_expires_at {
+                    crate::cbor::Encoder::new(&mut *buf).encode_text(val.as_str())?;
                 }
             }
         } else {
@@ -8825,6 +8441,13 @@ impl ModerationDefsModEventReverseTakedown {
                 }
                 pairs.push(("severityLevel", vbuf));
             }
+            if self.strike_expires_at.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.strike_expires_at {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_text(val.as_str())?;
+                }
+                pairs.push(("strikeExpiresAt", vbuf));
+            }
             for (k, v) in &self.extra_cbor {
                 pairs.push((k.as_str(), v.clone()));
             }
@@ -8852,6 +8475,7 @@ impl ModerationDefsModEventReverseTakedown {
         let mut field_policies: Vec<String> = Vec::new();
         let mut field_strike_count: Option<i64> = None;
         let mut field_severity_level: Option<String> = None;
+        let mut field_strike_expires_at: Option<crate::syntax::Datetime> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
@@ -8909,6 +8533,17 @@ impl ModerationDefsModEventReverseTakedown {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
+                "strikeExpiresAt" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_strike_expires_at = Some(
+                            crate::syntax::Datetime::try_from(s)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
                 _ => {
                     let value = decoder.decode()?;
                     let raw = crate::cbor::encode_value(&value)?;
@@ -8925,6 +8560,7 @@ impl ModerationDefsModEventReverseTakedown {
             policies: field_policies,
             strike_count: field_strike_count,
             severity_level: field_severity_level,
+            strike_expires_at: field_strike_expires_at,
             extra: std::collections::HashMap::new(),
             extra_cbor,
         })
@@ -8943,6 +8579,7 @@ impl ModerationDefsModEventReverseTakedown {
         let mut field_policies: Vec<String> = Vec::new();
         let mut field_strike_count: Option<i64> = None;
         let mut field_severity_level: Option<String> = None;
+        let mut field_strike_expires_at: Option<crate::syntax::Datetime> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         for (key, value) in entries {
@@ -8991,6 +8628,16 @@ impl ModerationDefsModEventReverseTakedown {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
+                "strikeExpiresAt" => {
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_strike_expires_at = Some(
+                            crate::syntax::Datetime::try_from(s)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
                 _ => {
                     let raw = crate::cbor::encode_value(&value)?;
                     extra_cbor.push((key.to_string(), raw));
@@ -9003,6 +8650,7 @@ impl ModerationDefsModEventReverseTakedown {
             policies: field_policies,
             strike_count: field_strike_count,
             severity_level: field_severity_level,
+            strike_expires_at: field_strike_expires_at,
             extra: std::collections::HashMap::new(),
             extra_cbor,
         })
@@ -9016,6 +8664,7 @@ pub struct ModerationDefsModEventReverseTakedownCborView<'a> {
     pub policies: Vec<String>,
     pub strike_count: Option<i64>,
     pub severity_level: Option<&'a str>,
+    pub strike_expires_at: Option<crate::syntax::DatetimeRef<'a>>,
     pub extra_cbor: Vec<(&'a str, &'a [u8])>,
     raw_cbor: &'a [u8],
 }
@@ -9040,6 +8689,10 @@ impl<'a> ModerationDefsModEventReverseTakedownCborView<'a> {
                 .severity_level
                 .as_ref()
                 .map(|value| (*value).to_owned()),
+            strike_expires_at: self
+                .strike_expires_at
+                .as_ref()
+                .map(|value| (*value).to_owned()),
             extra: std::collections::HashMap::new(),
             extra_cbor: self
                 .extra_cbor
@@ -9061,6 +8714,7 @@ impl<'a> ModerationDefsModEventReverseTakedownCborView<'a> {
         let mut field_policies: Vec<String> = Vec::new();
         let mut field_strike_count: Option<i64> = None;
         let mut field_severity_level: Option<&'a str> = None;
+        let mut field_strike_expires_at: Option<crate::syntax::DatetimeRef<'a>> = None;
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x67\x63\x6f\x6d\x6d\x65\x6e\x74", |decoder| {
@@ -9113,6 +8767,16 @@ impl<'a> ModerationDefsModEventReverseTakedownCborView<'a> {
                 Ok(())
             },
         )?;
+        entries.try_field(
+            b"\x6f\x73\x74\x72\x69\x6b\x65\x45\x78\x70\x69\x72\x65\x73\x41\x74",
+            |decoder| {
+                field_strike_expires_at = Some(
+                    crate::syntax::DatetimeRef::try_from(decoder.text()?)
+                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                );
+                Ok(())
+            },
+        )?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"comment" => {
@@ -9157,6 +8821,12 @@ impl<'a> ModerationDefsModEventReverseTakedownCborView<'a> {
                 b"severityLevel" => {
                     field_severity_level = Some(decoder.text()?);
                 }
+                b"strikeExpiresAt" => {
+                    field_strike_expires_at = Some(
+                        crate::syntax::DatetimeRef::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                }
                 _ => {
                     let key = core::str::from_utf8(key).map_err(|_| {
                         crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
@@ -9176,6 +8846,7 @@ impl<'a> ModerationDefsModEventReverseTakedownCborView<'a> {
             policies: field_policies,
             strike_count: field_strike_count,
             severity_level: field_severity_level,
+            strike_expires_at: field_strike_expires_at,
             extra_cbor,
             raw_cbor: &decoder.raw_input()[start..decoder.position()],
         })
@@ -17005,997 +16676,6 @@ impl<'a> ModerationDefsRecordViewNotFoundCborView<'a> {
     }
 }
 
-/// ModerationDefsRecordsStats — Statistics about a set of record subject items
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModerationDefsRecordsStats {
-    /// Number of items that were appealed at least once
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub appealed_count: Option<i64>,
-    /// Number of items that were escalated at least once
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub escalated_count: Option<i64>,
-    /// Number of item currently in "reviewOpen" or "reviewEscalated" state
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_count: Option<i64>,
-    /// Number of item currently in "reviewNone" or "reviewClosed" state
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub processed_count: Option<i64>,
-    /// Number of items that were reported at least once
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reported_count: Option<i64>,
-    /// Total number of item in the set
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subject_count: Option<i64>,
-    /// Number of item currently taken down
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub takendown_count: Option<i64>,
-    /// Cumulative sum of the number of reports on the items in the set
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub total_reports: Option<i64>,
-    /// Extra fields not defined in the schema (JSON).
-    #[serde(flatten)]
-    pub extra: std::collections::HashMap<String, serde_json::Value>,
-    /// Extra fields not defined in the schema (CBOR).
-    #[serde(skip)]
-    pub extra_cbor: Vec<(String, Vec<u8>)>,
-}
-
-impl ModerationDefsRecordsStats {
-    pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
-        self.encode_cbor(&mut buf)?;
-        Ok(buf)
-    }
-
-    pub fn encode_cbor(&self, buf: &mut Vec<u8>) -> Result<(), crate::cbor::CborError> {
-        if self.extra_cbor.is_empty() {
-            // Fast path: no extra fields to merge.
-            let mut count = 0u64;
-            if self.pending_count.is_some() {
-                count += 1;
-            }
-            if self.subject_count.is_some() {
-                count += 1;
-            }
-            if self.total_reports.is_some() {
-                count += 1;
-            }
-            if self.appealed_count.is_some() {
-                count += 1;
-            }
-            if self.reported_count.is_some() {
-                count += 1;
-            }
-            if self.escalated_count.is_some() {
-                count += 1;
-            }
-            if self.processed_count.is_some() {
-                count += 1;
-            }
-            if self.takendown_count.is_some() {
-                count += 1;
-            }
-            crate::cbor::Encoder::new(&mut *buf).encode_map_header(count)?;
-            if self.pending_count.is_some() {
-                crate::cbor::Encoder::new(&mut *buf).encode_text("pendingCount")?;
-                if let Some(ref val) = self.pending_count {
-                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
-                }
-            }
-            if self.subject_count.is_some() {
-                crate::cbor::Encoder::new(&mut *buf).encode_text("subjectCount")?;
-                if let Some(ref val) = self.subject_count {
-                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
-                }
-            }
-            if self.total_reports.is_some() {
-                crate::cbor::Encoder::new(&mut *buf).encode_text("totalReports")?;
-                if let Some(ref val) = self.total_reports {
-                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
-                }
-            }
-            if self.appealed_count.is_some() {
-                crate::cbor::Encoder::new(&mut *buf).encode_text("appealedCount")?;
-                if let Some(ref val) = self.appealed_count {
-                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
-                }
-            }
-            if self.reported_count.is_some() {
-                crate::cbor::Encoder::new(&mut *buf).encode_text("reportedCount")?;
-                if let Some(ref val) = self.reported_count {
-                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
-                }
-            }
-            if self.escalated_count.is_some() {
-                crate::cbor::Encoder::new(&mut *buf).encode_text("escalatedCount")?;
-                if let Some(ref val) = self.escalated_count {
-                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
-                }
-            }
-            if self.processed_count.is_some() {
-                crate::cbor::Encoder::new(&mut *buf).encode_text("processedCount")?;
-                if let Some(ref val) = self.processed_count {
-                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
-                }
-            }
-            if self.takendown_count.is_some() {
-                crate::cbor::Encoder::new(&mut *buf).encode_text("takendownCount")?;
-                if let Some(ref val) = self.takendown_count {
-                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
-                }
-            }
-        } else {
-            // Slow path: merge known fields with extra_cbor, sort, encode.
-            let mut pairs: Vec<(&str, Vec<u8>)> = Vec::new();
-            if self.pending_count.is_some() {
-                let mut vbuf = Vec::new();
-                if let Some(ref val) = self.pending_count {
-                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
-                }
-                pairs.push(("pendingCount", vbuf));
-            }
-            if self.subject_count.is_some() {
-                let mut vbuf = Vec::new();
-                if let Some(ref val) = self.subject_count {
-                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
-                }
-                pairs.push(("subjectCount", vbuf));
-            }
-            if self.total_reports.is_some() {
-                let mut vbuf = Vec::new();
-                if let Some(ref val) = self.total_reports {
-                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
-                }
-                pairs.push(("totalReports", vbuf));
-            }
-            if self.appealed_count.is_some() {
-                let mut vbuf = Vec::new();
-                if let Some(ref val) = self.appealed_count {
-                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
-                }
-                pairs.push(("appealedCount", vbuf));
-            }
-            if self.reported_count.is_some() {
-                let mut vbuf = Vec::new();
-                if let Some(ref val) = self.reported_count {
-                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
-                }
-                pairs.push(("reportedCount", vbuf));
-            }
-            if self.escalated_count.is_some() {
-                let mut vbuf = Vec::new();
-                if let Some(ref val) = self.escalated_count {
-                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
-                }
-                pairs.push(("escalatedCount", vbuf));
-            }
-            if self.processed_count.is_some() {
-                let mut vbuf = Vec::new();
-                if let Some(ref val) = self.processed_count {
-                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
-                }
-                pairs.push(("processedCount", vbuf));
-            }
-            if self.takendown_count.is_some() {
-                let mut vbuf = Vec::new();
-                if let Some(ref val) = self.takendown_count {
-                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
-                }
-                pairs.push(("takendownCount", vbuf));
-            }
-            for (k, v) in &self.extra_cbor {
-                pairs.push((k.as_str(), v.clone()));
-            }
-            pairs.sort_by(|a, b| crate::cbor::cbor_key_cmp(a.0, b.0));
-            crate::cbor::Encoder::new(&mut *buf).encode_map_header(pairs.len() as u64)?;
-            for (k, v) in &pairs {
-                crate::cbor::Encoder::new(&mut *buf).encode_text(k)?;
-                buf.extend_from_slice(v);
-            }
-        }
-        Ok(())
-    }
-
-    pub fn from_cbor(data: &[u8]) -> Result<Self, crate::cbor::CborError> {
-        let mut decoder = crate::cbor::Decoder::new(data);
-        let result = Self::decode_cbor(&mut decoder)?;
-        if !decoder.is_empty() {
-            return Err(crate::cbor::CborError::InvalidCbor("trailing data".into()));
-        }
-        Ok(result)
-    }
-
-    pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        let mut field_pending_count: Option<i64> = None;
-        let mut field_subject_count: Option<i64> = None;
-        let mut field_total_reports: Option<i64> = None;
-        let mut field_appealed_count: Option<i64> = None;
-        let mut field_reported_count: Option<i64> = None;
-        let mut field_escalated_count: Option<i64> = None;
-        let mut field_processed_count: Option<i64> = None;
-        let mut field_takendown_count: Option<i64> = None;
-        let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
-
-        let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
-            match key {
-                "pendingCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_pending_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_pending_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                "subjectCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_subject_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_subject_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                "totalReports" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_total_reports = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_total_reports = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                "appealedCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_appealed_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_appealed_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                "reportedCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_reported_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_reported_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                "escalatedCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_escalated_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_escalated_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                "processedCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_processed_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_processed_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                "takendownCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_takendown_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_takendown_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
-                }
-            }
-            Ok(())
-        }) {
-            result?;
-        }
-
-        Ok(ModerationDefsRecordsStats {
-            pending_count: field_pending_count,
-            subject_count: field_subject_count,
-            total_reports: field_total_reports,
-            appealed_count: field_appealed_count,
-            reported_count: field_reported_count,
-            escalated_count: field_escalated_count,
-            processed_count: field_processed_count,
-            takendown_count: field_takendown_count,
-            extra: std::collections::HashMap::new(),
-            extra_cbor,
-        })
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn from_cbor_value(
-        val: crate::cbor::Value<'_>,
-    ) -> Result<Self, crate::cbor::CborError> {
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => return Err(crate::cbor::CborError::InvalidCbor("expected map".into())),
-        };
-
-        let mut field_pending_count: Option<i64> = None;
-        let mut field_subject_count: Option<i64> = None;
-        let mut field_total_reports: Option<i64> = None;
-        let mut field_appealed_count: Option<i64> = None;
-        let mut field_reported_count: Option<i64> = None;
-        let mut field_escalated_count: Option<i64> = None;
-        let mut field_processed_count: Option<i64> = None;
-        let mut field_takendown_count: Option<i64> = None;
-        let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
-
-        for (key, value) in entries {
-            match key {
-                "pendingCount" => match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_pending_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_pending_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                },
-                "subjectCount" => match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_subject_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_subject_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                },
-                "totalReports" => match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_total_reports = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_total_reports = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                },
-                "appealedCount" => match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_appealed_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_appealed_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                },
-                "reportedCount" => match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_reported_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_reported_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                },
-                "escalatedCount" => match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_escalated_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_escalated_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                },
-                "processedCount" => match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_processed_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_processed_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                },
-                "takendownCount" => match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_takendown_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_takendown_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                },
-                _ => {
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
-                }
-            }
-        }
-
-        Ok(ModerationDefsRecordsStats {
-            pending_count: field_pending_count,
-            subject_count: field_subject_count,
-            total_reports: field_total_reports,
-            appealed_count: field_appealed_count,
-            reported_count: field_reported_count,
-            escalated_count: field_escalated_count,
-            processed_count: field_processed_count,
-            takendown_count: field_takendown_count,
-            extra: std::collections::HashMap::new(),
-            extra_cbor,
-        })
-    }
-}
-
-/// A validated CBOR view. Borrowed fields cannot outlive the input.
-#[derive(Debug)]
-pub struct ModerationDefsRecordsStatsCborView<'a> {
-    pub pending_count: Option<i64>,
-    pub subject_count: Option<i64>,
-    pub total_reports: Option<i64>,
-    pub appealed_count: Option<i64>,
-    pub reported_count: Option<i64>,
-    pub escalated_count: Option<i64>,
-    pub processed_count: Option<i64>,
-    pub takendown_count: Option<i64>,
-    pub extra_cbor: Vec<(&'a str, &'a [u8])>,
-    raw_cbor: &'a [u8],
-}
-impl<'a> ModerationDefsRecordsStatsCborView<'a> {
-    #[inline]
-    pub fn from_cbor(data: &'a [u8]) -> Result<Self, crate::cbor::CborError> {
-        let mut decoder = crate::cbor::Decoder::new(data);
-        let result = Self::decode_cbor(&mut decoder)?;
-        if !decoder.is_empty() {
-            return Err(crate::cbor::CborError::InvalidCbor("trailing data".into()));
-        }
-        Ok(result)
-    }
-    pub fn to_owned(&self) -> Result<ModerationDefsRecordsStats, crate::cbor::CborError> {
-        Ok(ModerationDefsRecordsStats {
-            pending_count: self.pending_count,
-            subject_count: self.subject_count,
-            total_reports: self.total_reports,
-            appealed_count: self.appealed_count,
-            reported_count: self.reported_count,
-            escalated_count: self.escalated_count,
-            processed_count: self.processed_count,
-            takendown_count: self.takendown_count,
-            extra: std::collections::HashMap::new(),
-            extra_cbor: self
-                .extra_cbor
-                .iter()
-                .map(|(key, value)| ((*key).to_owned(), value.to_vec()))
-                .collect(),
-        })
-    }
-    /// The original input, unaffected by changes to public view fields.
-    pub fn original_cbor(&self) -> &'a [u8] {
-        self.raw_cbor
-    }
-    #[inline]
-    pub fn decode_cbor(
-        decoder: &mut crate::cbor::Decoder<'a>,
-    ) -> Result<Self, crate::cbor::CborError> {
-        let start = decoder.position();
-        let mut field_pending_count: Option<i64> = None;
-        let mut field_subject_count: Option<i64> = None;
-        let mut field_total_reports: Option<i64> = None;
-        let mut field_appealed_count: Option<i64> = None;
-        let mut field_reported_count: Option<i64> = None;
-        let mut field_escalated_count: Option<i64> = None;
-        let mut field_processed_count: Option<i64> = None;
-        let mut field_takendown_count: Option<i64> = None;
-        let mut extra_cbor = Vec::new();
-        let mut entries = decoder.map_entries()?;
-        entries.try_field(
-            b"\x6c\x70\x65\x6e\x64\x69\x6e\x67\x43\x6f\x75\x6e\x74",
-            |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_pending_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_pending_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        entries.try_field(
-            b"\x6c\x73\x75\x62\x6a\x65\x63\x74\x43\x6f\x75\x6e\x74",
-            |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_subject_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_subject_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        entries.try_field(
-            b"\x6c\x74\x6f\x74\x61\x6c\x52\x65\x70\x6f\x72\x74\x73",
-            |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_total_reports = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_total_reports = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        entries.try_field(
-            b"\x6d\x61\x70\x70\x65\x61\x6c\x65\x64\x43\x6f\x75\x6e\x74",
-            |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_appealed_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_appealed_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        entries.try_field(
-            b"\x6d\x72\x65\x70\x6f\x72\x74\x65\x64\x43\x6f\x75\x6e\x74",
-            |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_reported_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_reported_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        entries.try_field(
-            b"\x6e\x65\x73\x63\x61\x6c\x61\x74\x65\x64\x43\x6f\x75\x6e\x74",
-            |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_escalated_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_escalated_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        entries.try_field(
-            b"\x6e\x70\x72\x6f\x63\x65\x73\x73\x65\x64\x43\x6f\x75\x6e\x74",
-            |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_processed_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_processed_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        entries.try_field(
-            b"\x6e\x74\x61\x6b\x65\x6e\x64\x6f\x77\x6e\x43\x6f\x75\x6e\x74",
-            |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_takendown_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_takendown_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        while let Some(result) = entries.next_raw(|key, decoder| {
-            match key {
-                b"pendingCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_pending_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_pending_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                b"subjectCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_subject_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_subject_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                b"totalReports" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_total_reports = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_total_reports = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                b"appealedCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_appealed_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_appealed_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                b"reportedCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_reported_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_reported_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                b"escalatedCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_escalated_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_escalated_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                b"processedCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_processed_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_processed_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                b"takendownCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_takendown_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_takendown_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
-                    let start = decoder.position();
-                    let _ = decoder.decode()?;
-                    extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
-                }
-            }
-            Ok(())
-        }) {
-            result?;
-        }
-        drop(entries);
-        Ok(Self {
-            pending_count: field_pending_count,
-            subject_count: field_subject_count,
-            total_reports: field_total_reports,
-            appealed_count: field_appealed_count,
-            reported_count: field_reported_count,
-            escalated_count: field_escalated_count,
-            processed_count: field_processed_count,
-            takendown_count: field_takendown_count,
-            extra_cbor,
-            raw_cbor: &decoder.raw_input()[start..decoder.position()],
-        })
-    }
-}
-
 /// ModerationDefsRepoView object from tools.ozone.moderation.defs.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22621,9 +21301,6 @@ pub type ModerationDefsSubjectReviewState = String;
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModerationDefsSubjectStatusView {
-    /// Statistics related to the account subject
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account_stats: Option<ModerationDefsAccountStats>,
     /// Strike information for the account (account-level only)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_strike: Option<ModerationDefsAccountStrike>,
@@ -22660,9 +21337,6 @@ pub struct ModerationDefsSubjectStatusView {
     /// Numeric value representing the level of priority. Higher score means higher priority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority_score: Option<i64>,
-    /// Statistics related to the record subjects authored by the subject's account
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub records_stats: Option<ModerationDefsRecordsStats>,
     pub review_state: ModerationDefsSubjectReviewState,
     pub subject: ModerationDefsSubjectStatusViewSubjectUnion,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -23108,12 +21782,6 @@ impl ModerationDefsSubjectStatusView {
             if self.takendown.is_some() {
                 count += 1;
             }
-            if self.account_stats.is_some() {
-                count += 1;
-            }
-            if self.records_stats.is_some() {
-                count += 1;
-            }
             if self.suspend_until.is_some() {
                 count += 1;
             }
@@ -23198,18 +21866,6 @@ impl ModerationDefsSubjectStatusView {
             crate::cbor::Encoder::new(&mut *buf).encode_text(self.updated_at.as_str())?;
             crate::cbor::Encoder::new(&mut *buf).encode_text("reviewState")?;
             crate::cbor::Encoder::new(&mut *buf).encode_text(&self.review_state)?;
-            if self.account_stats.is_some() {
-                crate::cbor::Encoder::new(&mut *buf).encode_text("accountStats")?;
-                if let Some(ref val) = self.account_stats {
-                    val.encode_cbor(buf)?;
-                }
-            }
-            if self.records_stats.is_some() {
-                crate::cbor::Encoder::new(&mut *buf).encode_text("recordsStats")?;
-                if let Some(ref val) = self.records_stats {
-                    val.encode_cbor(buf)?;
-                }
-            }
             if self.suspend_until.is_some() {
                 crate::cbor::Encoder::new(&mut *buf).encode_text("suspendUntil")?;
                 if let Some(ref val) = self.suspend_until {
@@ -23355,20 +22011,6 @@ impl ModerationDefsSubjectStatusView {
                 crate::cbor::Encoder::new(&mut vbuf).encode_text(&self.review_state)?;
                 pairs.push(("reviewState", vbuf));
             }
-            if self.account_stats.is_some() {
-                let mut vbuf = Vec::new();
-                if let Some(ref val) = self.account_stats {
-                    val.encode_cbor(&mut vbuf)?;
-                }
-                pairs.push(("accountStats", vbuf));
-            }
-            if self.records_stats.is_some() {
-                let mut vbuf = Vec::new();
-                if let Some(ref val) = self.records_stats {
-                    val.encode_cbor(&mut vbuf)?;
-                }
-                pairs.push(("recordsStats", vbuf));
-            }
             if self.suspend_until.is_some() {
                 let mut vbuf = Vec::new();
                 if let Some(ref val) = self.suspend_until {
@@ -23489,8 +22131,6 @@ impl ModerationDefsSubjectStatusView {
         let mut field_takendown: Option<bool> = None;
         let mut field_updated_at: Option<crate::syntax::Datetime> = None;
         let mut field_review_state: Option<ModerationDefsSubjectReviewState> = None;
-        let mut field_account_stats: Option<ModerationDefsAccountStats> = None;
-        let mut field_records_stats: Option<ModerationDefsRecordsStats> = None;
         let mut field_suspend_until: Option<crate::syntax::Datetime> = None;
         let mut field_account_strike: Option<ModerationDefsAccountStrike> = None;
         let mut field_priority_score: Option<i64> = None;
@@ -23624,12 +22264,6 @@ impl ModerationDefsSubjectStatusView {
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
-                }
-                "accountStats" => {
-                    field_account_stats = Some(ModerationDefsAccountStats::decode_cbor(decoder)?);
-                }
-                "recordsStats" => {
-                    field_records_stats = Some(ModerationDefsRecordsStats::decode_cbor(decoder)?);
                 }
                 "suspendUntil" => {
                     let value = decoder.decode()?;
@@ -23793,8 +22427,6 @@ impl ModerationDefsSubjectStatusView {
             review_state: field_review_state.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'reviewState'".into())
             })?,
-            account_stats: field_account_stats,
-            records_stats: field_records_stats,
             suspend_until: field_suspend_until,
             account_strike: field_account_strike,
             priority_score: field_priority_score,
@@ -23832,8 +22464,6 @@ impl ModerationDefsSubjectStatusView {
         let mut field_takendown: Option<bool> = None;
         let mut field_updated_at: Option<crate::syntax::Datetime> = None;
         let mut field_review_state: Option<ModerationDefsSubjectReviewState> = None;
-        let mut field_account_stats: Option<ModerationDefsAccountStats> = None;
-        let mut field_records_stats: Option<ModerationDefsRecordsStats> = None;
         let mut field_suspend_until: Option<crate::syntax::Datetime> = None;
         let mut field_account_strike: Option<ModerationDefsAccountStrike> = None;
         let mut field_priority_score: Option<i64> = None;
@@ -23951,12 +22581,6 @@ impl ModerationDefsSubjectStatusView {
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
-                }
-                "accountStats" => {
-                    field_account_stats = Some(ModerationDefsAccountStats::from_cbor_value(value)?);
-                }
-                "recordsStats" => {
-                    field_records_stats = Some(ModerationDefsRecordsStats::from_cbor_value(value)?);
                 }
                 "suspendUntil" => {
                     if let crate::cbor::Value::Text(s) = value {
@@ -24102,8 +22726,6 @@ impl ModerationDefsSubjectStatusView {
             review_state: field_review_state.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'reviewState'".into())
             })?,
-            account_stats: field_account_stats,
-            records_stats: field_records_stats,
             suspend_until: field_suspend_until,
             account_strike: field_account_strike,
             priority_score: field_priority_score,
@@ -24136,8 +22758,6 @@ pub struct ModerationDefsSubjectStatusViewCborView<'a> {
     pub takendown: Option<bool>,
     pub updated_at: crate::syntax::DatetimeRef<'a>,
     pub review_state: &'a str,
-    pub account_stats: Option<ModerationDefsAccountStatsCborView<'a>>,
-    pub records_stats: Option<ModerationDefsRecordsStatsCborView<'a>>,
     pub suspend_until: Option<crate::syntax::DatetimeRef<'a>>,
     pub account_strike: Option<ModerationDefsAccountStrikeCborView<'a>>,
     pub priority_score: Option<i64>,
@@ -24176,16 +22796,6 @@ impl<'a> ModerationDefsSubjectStatusViewCborView<'a> {
             takendown: self.takendown,
             updated_at: self.updated_at.to_owned(),
             review_state: self.review_state.to_owned(),
-            account_stats: self
-                .account_stats
-                .as_ref()
-                .map(|value| value.to_owned())
-                .transpose()?,
-            records_stats: self
-                .records_stats
-                .as_ref()
-                .map(|value| value.to_owned())
-                .transpose()?,
             suspend_until: self.suspend_until.as_ref().map(|value| (*value).to_owned()),
             account_strike: self
                 .account_strike
@@ -24251,8 +22861,6 @@ impl<'a> ModerationDefsSubjectStatusViewCborView<'a> {
         let mut field_takendown: Option<bool> = None;
         let mut field_updated_at: Option<crate::syntax::DatetimeRef<'a>> = None;
         let mut field_review_state: Option<&'a str> = None;
-        let mut field_account_stats: Option<ModerationDefsAccountStatsCborView<'a>> = None;
-        let mut field_records_stats: Option<ModerationDefsRecordsStatsCborView<'a>> = None;
         let mut field_suspend_until: Option<crate::syntax::DatetimeRef<'a>> = None;
         let mut field_account_strike: Option<ModerationDefsAccountStrikeCborView<'a>> = None;
         let mut field_priority_score: Option<i64> = None;
@@ -24368,22 +22976,6 @@ impl<'a> ModerationDefsSubjectStatusViewCborView<'a> {
             b"\x6b\x72\x65\x76\x69\x65\x77\x53\x74\x61\x74\x65",
             |decoder| {
                 field_review_state = Some(decoder.text()?);
-                Ok(())
-            },
-        )?;
-        entries.try_field(
-            b"\x6c\x61\x63\x63\x6f\x75\x6e\x74\x53\x74\x61\x74\x73",
-            |decoder| {
-                field_account_stats =
-                    Some(ModerationDefsAccountStatsCborView::decode_cbor(decoder)?);
-                Ok(())
-            },
-        )?;
-        entries.try_field(
-            b"\x6c\x72\x65\x63\x6f\x72\x64\x73\x53\x74\x61\x74\x73",
-            |decoder| {
-                field_records_stats =
-                    Some(ModerationDefsRecordsStatsCborView::decode_cbor(decoder)?);
                 Ok(())
             },
         )?;
@@ -24614,14 +23206,6 @@ impl<'a> ModerationDefsSubjectStatusViewCborView<'a> {
                 b"reviewState" => {
                     field_review_state = Some(decoder.text()?);
                 }
-                b"accountStats" => {
-                    field_account_stats =
-                        Some(ModerationDefsAccountStatsCborView::decode_cbor(decoder)?);
-                }
-                b"recordsStats" => {
-                    field_records_stats =
-                        Some(ModerationDefsRecordsStatsCborView::decode_cbor(decoder)?);
-                }
                 b"suspendUntil" => {
                     field_suspend_until = Some(
                         crate::syntax::DatetimeRef::try_from(decoder.text()?)
@@ -24748,8 +23332,6 @@ impl<'a> ModerationDefsSubjectStatusViewCborView<'a> {
             review_state: field_review_state.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'reviewState'".into())
             })?,
-            account_stats: field_account_stats,
-            records_stats: field_records_stats,
             suspend_until: field_suspend_until,
             account_strike: field_account_strike,
             priority_score: field_priority_score,

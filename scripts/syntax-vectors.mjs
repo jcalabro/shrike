@@ -213,6 +213,14 @@ const rkey = () =>
   chance(0.8) ? str(LOWER + '234567', 13) : str(ALNUM + '._~:-' + (chance(0.2) ? '!*' : ''), 1 + int(10))
 
 const atUri = () => {
+  if (chance(0.35)) {
+    let uri = 'at:space/' + authority() + '/' + nsid() + '/' + rkey()
+    if (chance(0.5)) uri += '/' + authority() + '/' + nsid() + '/' + rkey()
+    if (chance(0.05)) uri += '/'
+    if (chance(0.05)) uri += '?' + str(ALNUM + '=&', int(6))
+    if (chance(0.35)) uri += (chance(0.95) ? '#' : '##') + (chance(0.9) ? pointer() : pointerSegment())
+    return uri
+  }
   let uri = 'at://' + authority()
   if (chance(0.7)) uri += '/' + nsid()
   if (chance(0.5) && uri.split('/').length === 4) uri += '/' + rkey()
@@ -230,6 +238,14 @@ const atUriSeeds = [
 ].filter((v) => v.startsWith('at:'))
 const atUriValues = corpus(atUriSeeds, atUri, ALNUM + '#/%?:.~ -', '#', 4000 * scale)
 const aturi = verdicts(atUriValues, (v) => syntax.isAtUriString(v))
+const spaceref = verdicts(atUriValues, (v) => {
+  try {
+    syntax.SpaceRef.parse(v)
+    return true
+  } catch {
+    return false
+  }
+})
 
 // ---------------------------------------------------------------------------
 
@@ -241,10 +257,12 @@ const vectors = {
   scale,
   language,
   aturi,
+  spaceref,
 }
 mkdirSync(dirname(out), { recursive: true })
 writeFileSync(out, JSON.stringify(vectors) + '\n')
 console.log(
   `wrote ${out}: language ${language.valid.length} valid, ${language.invalid.length} invalid; ` +
-    `aturi ${aturi.valid.length} valid, ${aturi.invalid.length} invalid`,
+    `aturi ${aturi.valid.length} valid, ${aturi.invalid.length} invalid; ` +
+    `spaceref ${spaceref.valid.length} valid, ${spaceref.invalid.length} invalid`,
 )

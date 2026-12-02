@@ -467,7 +467,7 @@ impl<'a> ModerationDefsConvoViewCborView<'a> {
 }
 
 /// ModerationDefsDirectConvo — Data specific to a direct conversation, for moderation purposes.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModerationDefsDirectConvo {
     /// Extra fields not defined in the schema (JSON).

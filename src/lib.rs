@@ -35,6 +35,7 @@
 //! | `mst` | Merkle Search Tree for record storage |
 //! | `repo` | In-memory AT Protocol repository with signed commits and record proofs |
 //! | `car` | Content Addressable aRchive (CAR v1) reading and writing |
+//! | `star` | Streaming Archive (STAR, `application/vnd.dasl.star`) reading and writing |
 //! | `lexicon` | Lexicon schema loading and record validation |
 //! | `lexicon-resolver` | Network Lexicon resolution (DNS → DID → verified record); native only |
 //! | `xrpc` | XRPC HTTP/2 client with retry, rate limiting, and auth |
@@ -77,7 +78,12 @@ mod platform;
 #[cfg(any(feature = "cbor", feature = "lexicon"))]
 mod base64;
 
-#[cfg(any(feature = "xrpc", feature = "identity", feature = "oauth"))]
+#[cfg(any(
+    feature = "xrpc",
+    feature = "identity",
+    feature = "oauth",
+    feature = "space"
+))]
 mod outbound;
 
 #[cfg(feature = "syntax")]
@@ -97,6 +103,9 @@ pub mod repo;
 
 #[cfg(feature = "car")]
 pub mod car;
+
+#[cfg(feature = "star")]
+pub mod star;
 
 #[cfg(feature = "lexicon")]
 pub mod lexicon;
@@ -135,12 +144,15 @@ pub mod api;
 #[cfg(feature = "jetstream")]
 pub mod jetstream;
 
+#[cfg(feature = "space")]
+pub mod space;
+
 // Re-export common types at root for convenience
 #[cfg(feature = "cbor")]
 pub use crate::cbor::Cid;
 #[cfg(feature = "syntax")]
 pub use crate::syntax::{
-    AtIdentifier, AtUri, Datetime, Did, Handle, Language, Nsid, RecordKey, Tid, TidClock,
+    AtIdentifier, AtUri, Datetime, Did, Handle, Language, Nsid, RecordKey, SpaceRef, Tid, TidClock,
 };
 
 #[cfg(test)]

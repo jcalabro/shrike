@@ -23,7 +23,7 @@ pub struct ReportRefreshStatsOutput {
     pub extra: std::collections::HashMap<String, serde_json::Value>,
 }
 
-/// ReportRefreshStats — Recompute report statistics for a date range. Useful for backfilling after failures or data corrections.
+/// ReportRefreshStats — Recompute report statistics for a date range.
 pub async fn report_refresh_stats(
     client: &crate::xrpc::Client,
     input: &ReportRefreshStatsInput,

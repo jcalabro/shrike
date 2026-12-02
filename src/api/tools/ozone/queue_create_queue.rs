@@ -3,7 +3,10 @@
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueCreateQueueInput {
-    /// Collection name for record subjects. Required if subjectTypes includes 'record'.
+    /// Match any of these tags on the account that is being reported against.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub account_tags: Vec<String>,
+    /// Collection name for record subjects. Omit to accept every collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collection: Option<crate::syntax::Nsid>,
     /// Optional description of the queue
@@ -11,12 +14,21 @@ pub struct QueueCreateQueueInput {
     pub description: Option<String>,
     /// Display name for the queue (must be unique)
     pub name: String,
+    /// Labels to recommend for this queue and use as fallback appeal routing mappings
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recommended_labels: Vec<String>,
     /// Policy keys to recommend when actioning reports in this queue
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recommended_policies: Vec<String>,
     /// Report reason types (fully qualified NSIDs)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub report_types: Vec<String>,
+    /// Match any listed tag on the account submitting the report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reporter_tags: Vec<String>,
+    /// Admins can always list this queue and browse its reports. Other roles require an active queue assignment. Individual report and moderation event access is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict_access: Option<bool>,
     /// Subject types this queue accepts
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subject_types: Vec<String>,
@@ -34,7 +46,7 @@ pub struct QueueCreateQueueOutput {
     pub extra: std::collections::HashMap<String, serde_json::Value>,
 }
 
-/// QueueCreateQueue — Create a new moderation queue. A queue can have optional matching criteria that ozone's queue router will use to match reports. A queue with no criteria must have reports assigned to it manually via (1) `modTool.meta.queueId` in `tools.ozone.moderation.emitEvent` or (2) `tools.ozone.report.reassignQueue`.
+/// QueueCreateQueue — Create a new moderation queue. A queue with omitted or empty subjectTypes or reportTypes must have reports assigned to it manually via (1) `modTool.meta.queueId` in `tools.ozone.moderation.emitEvent` or (2) `tools.ozone.report.reassignQueue`.
 pub async fn queue_create_queue(
     client: &crate::xrpc::Client,
     input: &QueueCreateQueueInput,

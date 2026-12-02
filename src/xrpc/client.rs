@@ -57,6 +57,8 @@ pub struct Client {
     rate_limit: RwLock<Option<RateLimit>>,
     /// Per-`(host, nsid)` proactive rate-limit parking state.
     rl_state: RateLimitState,
+    /// Maximum JSON response body size in bytes (default: 5 MiB).
+    max_response_body: u64,
 }
 
 impl Client {
@@ -72,6 +74,7 @@ impl Client {
             rate_limit_reserve: 0.0,
             rate_limit: RwLock::new(None),
             rl_state: RateLimitState::new(),
+            max_response_body: MAX_RESPONSE_BODY,
         }
     }
 
@@ -87,6 +90,7 @@ impl Client {
             rate_limit_reserve: 0.0,
             rate_limit: RwLock::new(None),
             rl_state: RateLimitState::new(),
+            max_response_body: MAX_RESPONSE_BODY,
         }
     }
 
@@ -101,6 +105,7 @@ impl Client {
             rate_limit_reserve: 0.0,
             rate_limit: RwLock::new(None),
             rl_state: RateLimitState::new(),
+            max_response_body: MAX_RESPONSE_BODY,
         }
     }
 
@@ -117,7 +122,14 @@ impl Client {
             rate_limit_reserve: 0.0,
             rate_limit: RwLock::new(None),
             rl_state: RateLimitState::new(),
+            max_response_body: MAX_RESPONSE_BODY,
         }
+    }
+
+    /// Override the maximum JSON response body size in bytes (default: 5 MiB).
+    pub fn with_max_response_body(mut self, limit: usize) -> Self {
+        self.max_response_body = limit as u64;
+        self
     }
 
     /// Override the retry policy on this client.
@@ -301,10 +313,18 @@ impl Client {
             })
     }
 
+    /// Read and deserialize a JSON response body of at most `self.max_response_body` bytes.
+    async fn read_json_with_limit<O: DeserializeOwned>(
+        resp: reqwest::Response,
+        limit: u64,
+    ) -> Result<O, Error> {
+        let body = Self::read_body(resp, limit).await?;
+        Ok(serde_json::from_slice(&body)?)
+    }
+
     /// Read and deserialize a JSON response body of at most 5 MB.
     async fn read_json<O: DeserializeOwned>(resp: reqwest::Response) -> Result<O, Error> {
-        let body = Self::read_body(resp, MAX_RESPONSE_BODY).await?;
-        Ok(serde_json::from_slice(&body)?)
+        Self::read_json_with_limit(resp, MAX_RESPONSE_BODY).await
     }
 
     fn is_retryable(status: u16) -> bool {
@@ -315,14 +335,36 @@ impl Client {
     ///
     /// Serializes `params` as query parameters and deserializes the JSON response
     /// into `O`. Retries on 5xx and 429 responses according to the retry policy.
-    /// Response bodies are limited to 5 MB.
+    /// Response bodies are limited to `max_response_body` (default 5 MB).
     pub async fn query<P: Serialize, O: DeserializeOwned>(
         &self,
         nsid: &str,
         params: &P,
     ) -> Result<O, Error> {
         let resp = self.query_response(nsid, params).await?;
-        Self::read_json(resp).await
+        Self::read_json_with_limit(resp, self.max_response_body).await
+    }
+
+    /// Execute an XRPC query with a per-attempt header hook and return both the
+    /// deserialized JSON body and the response headers.
+    ///
+    /// The `hook` is invoked on *every* attempt inside the retry loop so
+    /// per-request authentication or MAC challenge headers can be freshly
+    /// generated on retries.
+    pub async fn query_with_headers<P, O, F>(
+        &self,
+        nsid: &str,
+        params: &P,
+        hook: F,
+    ) -> Result<(O, reqwest::header::HeaderMap), Error>
+    where
+        P: Serialize + ?Sized,
+        O: DeserializeOwned,
+        F: FnMut() -> Result<reqwest::header::HeaderMap, Error>,
+    {
+        let (resp, headers) = self.query_response_with_hook(nsid, params, hook).await?;
+        let out = Self::read_json_with_limit(resp, self.max_response_body).await?;
+        Ok((out, headers))
     }
 
     /// Execute an XRPC query and return the successful HTTP response with its
@@ -337,6 +379,24 @@ impl Client {
         nsid: &str,
         params: &P,
     ) -> Result<reqwest::Response, Error> {
+        let (resp, _) = self
+            .query_response_with_hook(nsid, params, || Ok(reqwest::header::HeaderMap::new()))
+            .await?;
+        Ok(resp)
+    }
+
+    /// Execute an XRPC query with a per-attempt header hook and return the
+    /// successful HTTP response (body unread) along with a clone of its headers.
+    pub async fn query_response_with_hook<P, F>(
+        &self,
+        nsid: &str,
+        params: &P,
+        mut hook: F,
+    ) -> Result<(reqwest::Response, reqwest::header::HeaderMap), Error>
+    where
+        P: Serialize + ?Sized,
+        F: FnMut() -> Result<reqwest::header::HeaderMap, Error>,
+    {
         let url = self.xrpc_url(nsid);
         let query = crate::outbound::query_pairs(params)?;
         let bearer = self.bearer().await;
@@ -363,8 +423,14 @@ impl Client {
                 crate::platform::sleep(delay).await;
             }
 
+            let extra_headers = hook()?;
             let rb = crate::outbound::apply_user_agent(self.http.get(&url).query(&query));
             let rb = self.apply_auth(rb, bearer.as_deref());
+            let rb = if extra_headers.is_empty() {
+                rb
+            } else {
+                rb.headers(extra_headers)
+            };
 
             let resp = match rb.send().await {
                 Ok(r) => r,
@@ -378,7 +444,8 @@ impl Client {
             let status = resp.status();
 
             if status.is_success() {
-                return Ok(resp);
+                let headers = resp.headers().clone();
+                return Ok((resp, headers));
             }
 
             let status_u16 = status.as_u16();
@@ -408,13 +475,32 @@ impl Client {
         nsid: &str,
         input: &I,
     ) -> Result<O, Error> {
+        self.procedure_with_params(nsid, &(), input).await
+    }
+
+    /// Execute an XRPC procedure (POST) with query parameters, JSON input, and JSON output.
+    pub async fn procedure_with_params<P: Serialize + ?Sized, I: Serialize, O: DeserializeOwned>(
+        &self,
+        nsid: &str,
+        params: &P,
+        input: &I,
+    ) -> Result<O, Error> {
+        let query_pairs = crate::outbound::query_pairs(params)?;
         let url = self.xrpc_url(nsid);
         let bearer = self.bearer().await;
         let body = serde_json::to_vec(input)?;
         let max_retries = self.retry.max_retries;
 
+        let req_key = RateLimitKey {
+            host: host_of_url(&self.host),
+            nsid: nsid.to_owned(),
+        };
+
         let mut last_err: Option<Error> = None;
         for attempt in 0..=max_retries {
+            if attempt == 0 {
+                self.rl_state.wait(&req_key).await;
+            }
             if attempt > 0 {
                 // Honor a server-supplied Retry-After (from the previous 429/503)
                 // as a floor over the exponential backoff, with jitter.
@@ -426,11 +512,14 @@ impl Client {
                 crate::platform::sleep(delay).await;
             }
 
-            let rb = self
+            let mut rb = self
                 .http
                 .post(&url)
                 .header("Content-Type", "application/json")
                 .body(body.clone());
+            if !query_pairs.is_empty() {
+                rb = rb.query(&query_pairs);
+            }
             let rb = crate::outbound::apply_user_agent(rb);
             let rb = self.apply_auth(rb, bearer.as_deref());
 
@@ -488,12 +577,72 @@ impl Client {
         body: Vec<u8>,
         content_type: &str,
     ) -> Result<serde_json::Value, Error> {
+        self.procedure_raw_with_params(nsid, &(), body, content_type)
+            .await
+    }
+
+    /// Execute an XRPC procedure with query parameters, JSON input, and raw binary output.
+    pub async fn procedure_bytes_with_params<P: Serialize + ?Sized, I: Serialize>(
+        &self,
+        nsid: &str,
+        params: &P,
+        input: &I,
+    ) -> Result<Vec<u8>, Error> {
+        let body = serde_json::to_vec(input)?;
+        self.procedure_raw_bytes_with_params(nsid, params, body, "application/json")
+            .await
+    }
+
+    /// Execute an XRPC procedure with query parameters, raw binary input, and raw binary output.
+    pub async fn procedure_raw_bytes_with_params<P: Serialize + ?Sized>(
+        &self,
+        nsid: &str,
+        params: &P,
+        body: Vec<u8>,
+        content_type: &str,
+    ) -> Result<Vec<u8>, Error> {
+        let resp = self
+            .procedure_raw_response(nsid, params, body, content_type)
+            .await?;
+        Self::read_body(resp, MAX_RAW_RESPONSE_BODY).await
+    }
+
+    /// Execute an XRPC procedure with query parameters and a raw binary body (POST).
+    pub async fn procedure_raw_with_params<P: Serialize + ?Sized>(
+        &self,
+        nsid: &str,
+        params: &P,
+        body: Vec<u8>,
+        content_type: &str,
+    ) -> Result<serde_json::Value, Error> {
+        let resp = self
+            .procedure_raw_response(nsid, params, body, content_type)
+            .await?;
+        Self::read_json(resp).await
+    }
+
+    async fn procedure_raw_response<P: Serialize + ?Sized>(
+        &self,
+        nsid: &str,
+        params: &P,
+        body: Vec<u8>,
+        content_type: &str,
+    ) -> Result<reqwest::Response, Error> {
+        let query_pairs = crate::outbound::query_pairs(params)?;
         let url = self.xrpc_url(nsid);
         let bearer = self.bearer().await;
         let max_retries = self.retry.max_retries;
 
+        let req_key = RateLimitKey {
+            host: host_of_url(&self.host),
+            nsid: nsid.to_owned(),
+        };
+
         let mut last_err: Option<Error> = None;
         for attempt in 0..=max_retries {
+            if attempt == 0 {
+                self.rl_state.wait(&req_key).await;
+            }
             if attempt > 0 {
                 // Honor a server-supplied Retry-After (from the previous 429/503)
                 // as a floor over the exponential backoff, with jitter.
@@ -505,11 +654,14 @@ impl Client {
                 crate::platform::sleep(delay).await;
             }
 
-            let rb = self
+            let mut rb = self
                 .http
                 .post(&url)
                 .header("Content-Type", content_type)
                 .body(body.clone());
+            if !query_pairs.is_empty() {
+                rb = rb.query(&query_pairs);
+            }
             let rb = crate::outbound::apply_user_agent(rb);
             let rb = self.apply_auth(rb, bearer.as_deref());
 
@@ -525,7 +677,7 @@ impl Client {
             let status = resp.status();
 
             if status.is_success() {
-                return Self::read_json(resp).await;
+                return Ok(resp);
             }
 
             let status_u16 = status.as_u16();

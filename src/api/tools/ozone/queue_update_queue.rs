@@ -14,9 +14,15 @@ pub struct QueueUpdateQueueInput {
     pub name: Option<String>,
     /// ID of the queue to update
     pub queue_id: i64,
+    /// Labels to recommend for this queue and use as fallback appeal routing mappings
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recommended_labels: Vec<String>,
     /// Policy keys to recommend when actioning reports in this queue
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recommended_policies: Vec<String>,
+    /// Admins can always list this queue and browse its reports. Other roles require an active queue assignment. Individual report and moderation event access is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict_access: Option<bool>,
     /// Extra fields not defined in the schema.
     #[serde(flatten)]
     pub extra: std::collections::HashMap<String, serde_json::Value>,

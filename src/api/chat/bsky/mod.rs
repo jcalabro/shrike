@@ -63,6 +63,17 @@ pub use actor_get_status::*;
     clippy::enum_variant_names,
     clippy::match_single_binding
 )]
+mod bsky_auth_full_chat_client;
+pub use bsky_auth_full_chat_client::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
 mod convo_accept_convo;
 pub use convo_accept_convo::*;
 

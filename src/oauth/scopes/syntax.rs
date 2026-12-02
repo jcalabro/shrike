@@ -405,7 +405,7 @@ fn is_fragment(value: &str) -> bool {
 }
 
 /// W3C DID syntax, as in `@atproto/did`.
-fn is_did(value: &str) -> bool {
+pub(crate) fn is_did(value: &str) -> bool {
     let Some(rest) = value.strip_prefix("did:") else {
         return false;
     };

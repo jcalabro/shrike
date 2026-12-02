@@ -16,6 +16,7 @@ mod language;
 mod nsid;
 mod recordkey;
 mod small_string;
+mod spaceref;
 mod tid;
 
 pub use at_identifier::AtIdentifier;
@@ -26,6 +27,7 @@ pub use handle::Handle;
 pub use language::Language;
 pub use nsid::Nsid;
 pub use recordkey::RecordKey;
+pub use spaceref::SpaceRef;
 pub use tid::{Tid, TidClock};
 
 use thiserror::Error;
@@ -41,6 +43,8 @@ pub enum SyntaxError {
     InvalidNsid(String),
     #[error("invalid AT-URI: {0}")]
     InvalidAtUri(String),
+    #[error("invalid space ref: {0}")]
+    InvalidSpaceRef(String),
     #[error("invalid TID: {0}")]
     InvalidTid(String),
     #[error("invalid datetime: {0}")]

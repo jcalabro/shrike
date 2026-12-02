@@ -149,6 +149,37 @@ fn gen_def(ctx: &GenContext<'_>, def_name: &str, def: &Def) -> Result<String, St
             s.description.as_deref(),
         )),
         Def::ArrayDef(arr) => gen_array_def(ctx, def_name, arr),
+        Def::Space(space) => {
+            let nsid_const = util::nsid_const_name(&ctx.schema.id);
+            let mut out = String::new();
+            if let Some(desc) = &space.description {
+                writeln!(out, "/// {}", single_line(desc)).ok();
+            } else {
+                writeln!(out, "/// Space type NSID for {}.", ctx.schema.id).ok();
+            }
+            writeln!(out, "pub const {nsid_const}: &str = {:?};", ctx.schema.id).ok();
+            writeln!(out, "/// Recommended collections for {}.", ctx.schema.id).ok();
+            write!(out, "pub const {nsid_const}_COLLECTIONS: &[&str] = &[").ok();
+            for (i, c) in space.collections.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write!(out, "{c:?}").ok();
+            }
+            writeln!(out, "];").ok();
+            Ok(out)
+        }
+        Def::PermissionSet(ps) => {
+            let nsid_const = util::nsid_const_name(&ctx.schema.id);
+            let mut out = String::new();
+            if let Some(desc) = &ps.description {
+                writeln!(out, "/// {}", single_line(desc)).ok();
+            } else {
+                writeln!(out, "/// Permission set NSID for {}.", ctx.schema.id).ok();
+            }
+            writeln!(out, "pub const {nsid_const}: &str = {:?};", ctx.schema.id).ok();
+            Ok(out)
+        }
         Def::Subscription(_) => {
             // Skip subscription client generation for now (Task 9+).
             // Still generate any associated object defs in the same schema.
@@ -309,5 +340,61 @@ mod tests {
         assert!(code.contains("pub struct RepoStrongRef"), "code:\n{code}");
         assert!(code.contains("pub uri:"), "code:\n{code}");
         assert!(code.contains("pub cid:"), "code:\n{code}");
+    }
+
+    #[test]
+    fn gen_space_and_permission_set_defs() {
+        let space_json = r#"{
+            "lexicon": 1,
+            "id": "org.example.space.forum",
+            "defs": {
+                "main": {
+                    "type": "space",
+                    "key": "tid",
+                    "collections": ["org.example.post", "org.example.reply"]
+                }
+            }
+        }"#;
+        let ps_json = r#"{
+            "lexicon": 1,
+            "id": "org.example.space.forumAccess",
+            "defs": {
+                "main": {
+                    "type": "permission-set",
+                    "permissions": []
+                }
+            }
+        }"#;
+        let space_schema: Schema = serde_json::from_str(space_json).unwrap();
+        let ps_schema: Schema = serde_json::from_str(ps_json).unwrap();
+        let mut schemas = HashMap::new();
+        schemas.insert(space_schema.id.clone(), space_schema);
+        schemas.insert(ps_schema.id.clone(), ps_schema);
+        let cfg = Config {
+            packages: vec![crate::config::PackageConfig {
+                prefix: "org.example".into(),
+                module: "org::example".into(),
+                out_dir: "src/api/org/example".into(),
+            }],
+        };
+        let files = generate(&cfg, &schemas).unwrap();
+        let space_code = &files["src/api/org/example/space_forum.rs"];
+        assert!(
+            space_code.contains("pub const NSID_SPACE_FORUM: &str = \"org.example.space.forum\";"),
+            "{space_code}"
+        );
+        assert!(
+            space_code.contains(
+                "pub const NSID_SPACE_FORUM_COLLECTIONS: &[&str] = &[\"org.example.post\", \"org.example.reply\"];"
+            ),
+            "{space_code}"
+        );
+        let ps_code = &files["src/api/org/example/space_forum_access.rs"];
+        assert!(
+            ps_code.contains(
+                "pub const NSID_SPACE_FORUMACCESS: &str = \"org.example.space.forumAccess\";"
+            ),
+            "{ps_code}"
+        );
     }
 }

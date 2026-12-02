@@ -4,6 +4,7 @@ use proptest::prelude::*;
 use shrike::oauth::scopes::{
     AccountAction, AccountAttr, AccountPermission, AtprotoScope, BlobPermission, IdentityAttr,
     IdentityPermission, IncludeScope, RepoAction, RepoPermission, RpcPermission, ScopePermissions,
+    SpaceAction, SpaceManage, SpacePermission,
 };
 
 fn nsid() -> impl Strategy<Value = String> {
@@ -227,7 +228,69 @@ proptest! {
             perms.allows_repo(input, RepoAction::Create);
             perms.allows_rpc(input, input);
             perms.allows_blob(input);
+            perms.allows_space_read(input, input, input);
         }
+    }
+
+    #[test]
+    fn space_render_round_trips_and_needed_is_sufficient(
+        space_type in nsid_or_wildcard(),
+        authority in prop_oneof![
+            Just("self".to_string()),
+            Just("*".to_string()),
+            "did:plc:[a-z2-7]{24}",
+        ],
+        skey in prop_oneof![Just("*".to_string()), Just("self".to_string()), "[a-z0-9]{1,8}"],
+        collection in prop::collection::vec(nsid_or_wildcard(), 0..4),
+        action in prop::collection::vec(prop::sample::select(SpaceAction::ALL.to_vec()), 0..5),
+        manage in prop::collection::vec(prop::sample::select(SpaceManage::ALL.to_vec()), 0..4),
+        target_did in "did:plc:[a-z2-7]{24}",
+        target_type in nsid(),
+        target_skey in "[a-z0-9]{1,8}",
+        target_col in nsid(),
+    ) {
+        let mut qs: Vec<String> = Vec::new();
+        if authority != "self" {
+            qs.push(format!("authority={authority}"));
+        }
+        if skey != "*" {
+            qs.push(format!("skey={skey}"));
+        }
+        for c in &collection {
+            qs.push(format!("collection={c}"));
+        }
+        for a in &action {
+            qs.push(format!("action={a}"));
+        }
+        for m in &manage {
+            qs.push(format!("manage={m}"));
+        }
+        let raw = if qs.is_empty() {
+            format!("space:{space_type}")
+        } else {
+            format!("space:{space_type}?{}", qs.join("&"))
+        };
+        let perm: SpacePermission = raw.parse().unwrap();
+        let AtprotoScope::Space(again) = reparse(&perm) else { panic!() };
+        prop_assert_eq!(again.to_string(), perm.to_string());
+        prop_assert_eq!(
+            perm.matches_read(&target_did, &target_type, &target_skey),
+            again.matches_read(&target_did, &target_type, &target_skey),
+        );
+        prop_assert_eq!(
+            perm.matches_write(&target_did, &target_type, &target_skey, &target_col, SpaceAction::Create),
+            again.matches_write(&target_did, &target_type, &target_skey, &target_col, SpaceAction::Create),
+        );
+
+        // scope_needed_for_* always parses and grants the exact requested operation.
+        let need_read = SpacePermission::scope_needed_for_read(&target_did, &target_type, &target_skey);
+        prop_assert!(ScopePermissions::new(&need_read).allows_space_read(&target_did, &target_type, &target_skey));
+        let need_write = SpacePermission::scope_needed_for_write(&target_did, &target_type, &target_skey, &target_col, SpaceAction::Create);
+        prop_assert!(ScopePermissions::new(&need_write).allows_space_write(&target_did, &target_type, &target_skey, &target_col, SpaceAction::Create));
+        let need_manage = SpacePermission::scope_needed_for_manage(&target_did, &target_type, &target_skey, SpaceManage::Update);
+        prop_assert!(ScopePermissions::new(&need_manage).allows_space_manage(&target_did, &target_type, &target_skey, SpaceManage::Update));
+        // Manage suggestion uses narrowest action=read_self, NOT read.
+        prop_assert!(!ScopePermissions::new(&need_manage).allows_space_read(&target_did, &target_type, &target_skey));
     }
 }
 

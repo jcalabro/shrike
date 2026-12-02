@@ -1521,7 +1521,7 @@ pub async fn hosting_get_account_history(
 }
 
 /// HostingGetAccountHistoryPasswordUpdated object from tools.ozone.hosting.getAccountHistory.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostingGetAccountHistoryPasswordUpdated {
     /// Extra fields not defined in the schema (JSON).
