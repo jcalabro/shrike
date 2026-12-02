@@ -1,0 +1,290 @@
+//! LtHash homomorphic set-hash digest over `Z_65536^1024` using BLAKE3 XOF.
+//!
+//! State is 2048 bytes (1024 little-endian `u16` lanes). Updating an element
+//! expands it to 2048 bytes via BLAKE3 XOF and adds/subtracts each lane modulo
+//! 65536 using zero-`unsafe` 64-bit SWAR arithmetic.
+
+use std::fmt;
+
+use sha2::{Digest, Sha256};
+
+use crate::cbor::Cid;
+use crate::space::SpaceError;
+use crate::syntax::{Nsid, RecordKey};
+
+/// Size of an LtHash state buffer in bytes (1024 × `u16` LE lanes).
+pub const LTHASH_STATE_SIZE: usize = 2048;
+
+/// Homomorphic set-hash accumulator for ATProto Space repositories.
+///
+/// Stored behind `Box<[u8; 2048]>` so moving an `LtHash` by value never copies
+/// 2 KiB on the stack.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LtHash {
+    state: Box<[u8; LTHASH_STATE_SIZE]>,
+}
+
+impl Default for LtHash {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for LtHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let digest = self.digest();
+        f.debug_struct("LtHash")
+            .field("digest", &data_encoding::HEXLOWER.encode(&digest))
+            .finish()
+    }
+}
+
+impl LtHash {
+    /// Create an empty `LtHash` (all 2048 state bytes zero).
+    pub fn new() -> Self {
+        Self {
+            state: Box::new([0u8; LTHASH_STATE_SIZE]),
+        }
+    }
+
+    /// Resume an `LtHash` from a persisted 2048-byte state slice.
+    pub fn from_state(bytes: &[u8]) -> Result<Self, SpaceError> {
+        if bytes.len() != LTHASH_STATE_SIZE {
+            return Err(SpaceError::InvalidLtHashState(bytes.len()));
+        }
+        let mut state = Box::new([0u8; LTHASH_STATE_SIZE]);
+        state.copy_from_slice(bytes);
+        Ok(Self { state })
+    }
+
+    /// Returns `true` if all 2048 bytes of the state are zero.
+    pub fn is_empty(&self) -> bool {
+        self.state.iter().all(|&b| b == 0)
+    }
+
+    /// Add a record `(collection, rkey, cid)` to the set hash.
+    ///
+    /// Formats `"{collection}/{rkey}/{cid}"` on the stack with zero heap
+    /// allocations for typical lengths (≤ 1024 bytes).
+    pub fn add(&mut self, collection: &Nsid, rkey: &RecordKey, cid: &Cid) {
+        self.mix_record(collection, rkey, cid, true);
+    }
+
+    /// Remove a record `(collection, rkey, cid)` from the set hash.
+    pub fn remove(&mut self, collection: &Nsid, rkey: &RecordKey, cid: &Cid) {
+        self.mix_record(collection, rkey, cid, false);
+    }
+
+    /// Add raw element bytes to the set hash.
+    pub fn add_bytes(&mut self, input: &[u8]) {
+        let mut expanded = [0u8; LTHASH_STATE_SIZE];
+        blake3::Hasher::new()
+            .update(input)
+            .finalize_xof()
+            .fill(&mut expanded);
+        mix_swar(&mut self.state, &expanded, true);
+    }
+
+    /// Remove raw element bytes from the set hash.
+    pub fn remove_bytes(&mut self, input: &[u8]) {
+        let mut expanded = [0u8; LTHASH_STATE_SIZE];
+        blake3::Hasher::new()
+            .update(input)
+            .finalize_xof()
+            .fill(&mut expanded);
+        mix_swar(&mut self.state, &expanded, false);
+    }
+
+    /// Compute the 32-byte commit digest: `SHA-256(state)`.
+    pub fn digest(&self) -> [u8; 32] {
+        Sha256::digest(*self.state).into()
+    }
+
+    /// Borrow the raw 2048-byte internal state.
+    pub fn state(&self) -> &[u8; LTHASH_STATE_SIZE] {
+        &self.state
+    }
+
+    fn mix_record(&mut self, collection: &Nsid, rkey: &RecordKey, cid: &Cid, add: bool) {
+        let coll = collection.as_str().as_bytes();
+        let rk = rkey.as_str().as_bytes();
+        let cid_str = cid.to_string();
+        let cid_b = cid_str.as_bytes();
+        let total = coll.len() + 1 + rk.len() + 1 + cid_b.len();
+
+        let mut expanded = [0u8; LTHASH_STATE_SIZE];
+        if total <= 1024 {
+            let mut stack_buf = [0u8; 1024];
+            let mut pos = 0;
+            stack_buf[pos..pos + coll.len()].copy_from_slice(coll);
+            pos += coll.len();
+            stack_buf[pos] = b'/';
+            pos += 1;
+            stack_buf[pos..pos + rk.len()].copy_from_slice(rk);
+            pos += rk.len();
+            stack_buf[pos] = b'/';
+            pos += 1;
+            stack_buf[pos..pos + cid_b.len()].copy_from_slice(cid_b);
+            blake3::Hasher::new()
+                .update(&stack_buf[..total])
+                .finalize_xof()
+                .fill(&mut expanded);
+        } else {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(coll);
+            hasher.update(b"/");
+            hasher.update(rk);
+            hasher.update(b"/");
+            hasher.update(cid_b);
+            hasher.finalize_xof().fill(&mut expanded);
+        }
+        mix_swar(&mut self.state, &expanded, add);
+    }
+}
+
+/// 64-bit SWAR (4 × `u16` LE lanes per `u64`), zero `unsafe`, zero bounds checks.
+fn mix_swar(state: &mut [u8; LTHASH_STATE_SIZE], buf: &[u8; LTHASH_STATE_SIZE], add: bool) {
+    const MSB_MASK: u64 = 0x8000_8000_8000_8000;
+    for (dst, src) in state.chunks_exact_mut(8).zip(buf.chunks_exact(8)) {
+        let a = u64::from_le_bytes([
+            dst[0], dst[1], dst[2], dst[3], dst[4], dst[5], dst[6], dst[7],
+        ]);
+        let b = u64::from_le_bytes([
+            src[0], src[1], src[2], src[3], src[4], src[5], src[6], src[7],
+        ]);
+        let res = if add {
+            ((a & !MSB_MASK).wrapping_add(b & !MSB_MASK)) ^ ((a ^ b) & MSB_MASK)
+        } else {
+            ((a | MSB_MASK).wrapping_sub(b & !MSB_MASK)) ^ ((a ^ !b) & MSB_MASK)
+        };
+        dst.copy_from_slice(&res.to_le_bytes());
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    const EMPTY_DIGEST: &str = "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad";
+    const ONE_TWO_DIGEST: &str = "ae05cb6d224379d9710c290c8529945c5b0e0fde9ead30b9699057ce701c63e7";
+
+    #[test]
+    fn empty_state_and_digest() {
+        let h = LtHash::new();
+        assert!(h.is_empty());
+        assert_eq!(h.state(), &[0u8; LTHASH_STATE_SIZE]);
+        assert_eq!(data_encoding::HEXLOWER.encode(&h.digest()), EMPTY_DIGEST);
+    }
+
+    #[test]
+    fn golden_one_two_vector() {
+        let mut h = LtHash::new();
+        h.add_bytes(b"one");
+        h.add_bytes(b"two");
+        assert_eq!(data_encoding::HEXLOWER.encode(&h.digest()), ONE_TWO_DIGEST);
+    }
+
+    #[test]
+    fn commutativity_involution_and_multiset() {
+        let mut a = LtHash::new();
+        a.add_bytes(b"a");
+        assert!(!a.is_empty());
+        a.remove_bytes(b"a");
+        assert!(a.is_empty());
+
+        let mut ab = LtHash::new();
+        ab.add_bytes(b"a");
+        ab.add_bytes(b"b");
+        let mut ba = LtHash::new();
+        ba.add_bytes(b"b");
+        ba.add_bytes(b"a");
+        assert_eq!(ab, ba);
+        assert_eq!(ab.digest(), ba.digest());
+
+        let mut x = LtHash::new();
+        x.add_bytes(b"a");
+        let mut y = LtHash::new();
+        y.add_bytes(b"b");
+        assert_ne!(x, y);
+
+        // Multiset: adding twice does not cancel out.
+        let mut mm = LtHash::new();
+        mm.add_bytes(b"a");
+        mm.add_bytes(b"a");
+        assert!(!mm.is_empty());
+        mm.remove_bytes(b"a");
+        assert_eq!(mm, x);
+    }
+
+    #[test]
+    fn from_state_and_clone_isolation() {
+        let mut h = LtHash::new();
+        h.add_bytes(b"one");
+        h.add_bytes(b"two");
+        let resumed = LtHash::from_state(h.state()).unwrap();
+        assert_eq!(h, resumed);
+
+        let mut cloned = h.clone();
+        cloned.add_bytes(b"three");
+        assert_ne!(h, cloned);
+
+        assert!(matches!(
+            LtHash::from_state(&[0u8; 32]),
+            Err(SpaceError::InvalidLtHashState(32))
+        ));
+    }
+
+    #[test]
+    fn record_add_remove_matches_formatted_bytes() {
+        let coll: Nsid = "app.bsky.feed.post".parse().unwrap();
+        let rkey: RecordKey = "3jui7kd54zh2y".parse().unwrap();
+        let cid = Cid::compute(crate::cbor::Codec::Drisl, b"\xa0");
+
+        let mut a = LtHash::new();
+        a.add(&coll, &rkey, &cid);
+        let mut b = LtHash::new();
+        b.add_bytes(format!("{coll}/{rkey}/{cid}").as_bytes());
+        assert_eq!(a, b);
+        a.remove(&coll, &rkey, &cid);
+        assert!(a.is_empty());
+    }
+
+    fn mix_scalar(state: &mut [u8; LTHASH_STATE_SIZE], buf: &[u8; LTHASH_STATE_SIZE], add: bool) {
+        for (dst, src) in state.chunks_exact_mut(2).zip(buf.chunks_exact(2)) {
+            let a = u16::from_le_bytes([dst[0], dst[1]]);
+            let b = u16::from_le_bytes([src[0], src[1]]);
+            let r = if add {
+                a.wrapping_add(b)
+            } else {
+                a.wrapping_sub(b)
+            };
+            dst.copy_from_slice(&r.to_le_bytes());
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn swar_matches_scalar_across_lane_boundaries(
+            init in prop::collection::vec(prop_oneof![Just(0x00u8), Just(0x01u8), Just(0x7fu8), Just(0x80u8), Just(0xffu8), any::<u8>()], 2048..=2048),
+            delta in prop::collection::vec(prop_oneof![Just(0x00u8), Just(0x01u8), Just(0x7fu8), Just(0x80u8), Just(0xffu8), any::<u8>()], 2048..=2048),
+            add in any::<bool>(),
+        ) {
+            let mut s_swar = [0u8; LTHASH_STATE_SIZE];
+            s_swar.copy_from_slice(&init);
+            let mut s_scalar = s_swar;
+            let mut b = [0u8; LTHASH_STATE_SIZE];
+            b.copy_from_slice(&delta);
+
+            mix_swar(&mut s_swar, &b, add);
+            mix_scalar(&mut s_scalar, &b, add);
+            prop_assert_eq!(s_swar, s_scalar);
+        }
+    }
+}

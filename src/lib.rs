@@ -78,7 +78,12 @@ mod platform;
 #[cfg(any(feature = "cbor", feature = "lexicon"))]
 mod base64;
 
-#[cfg(any(feature = "xrpc", feature = "identity", feature = "oauth"))]
+#[cfg(any(
+    feature = "xrpc",
+    feature = "identity",
+    feature = "oauth",
+    feature = "space"
+))]
 mod outbound;
 
 #[cfg(feature = "syntax")]
@@ -138,6 +143,9 @@ pub mod api;
 
 #[cfg(feature = "jetstream")]
 pub mod jetstream;
+
+#[cfg(feature = "space")]
+pub mod space;
 
 // Re-export common types at root for convenience
 #[cfg(feature = "cbor")]

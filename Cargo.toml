@@ -117,6 +117,10 @@ sync = ["syntax", "cbor", "crypto", "mst", "repo", "car", "identity", "xrpc", "d
 # Native only: browsers cannot query the `_lexicon` DNS TXT records.
 lexicon-resolver = ["lexicon", "identity", "repo", "car", "dep:reqwest", "dep:tokio", "dep:url", "dep:async-trait"]
 backfill = ["syntax", "sync", "xrpc", "dep:tokio", "dep:tokio-util", "dep:rand", "dep:futures"]
+space = [
+    "syntax", "cbor", "crypto", "star", "identity", "xrpc", "api", "oauth",
+    "dep:blake3", "dep:tokio", "dep:reqwest", "dep:http", "dep:url", "dep:bytes", "dep:futures", "dep:async-trait", "dep:zeroize", "dep:rand_core",
+]
 
 # Jetstream v2 replay/live client. Deliberately separate from the legacy
 # `streaming` Jetstream client, which is left untouched. Dependencies are added
@@ -134,14 +138,14 @@ jetstream = ["dep:twox-hash", "dep:zstd", "dep:ruzstd", "dep:bytes", "dep:jiff",
 full = [
     "syntax", "cbor", "crypto", "secp256k1", "mst", "repo", "car", "star",
     "lexicon", "lexicon-resolver", "xrpc", "xrpc-server", "service-auth", "identity", "streaming",
-    "sync", "backfill", "labeling", "oauth", "api", "jetstream",
+    "sync", "backfill", "labeling", "oauth", "api", "jetstream", "space",
 ]
 
 # Browser-safe client functionality. Server, sync, and backfill features are
 # intentionally excluded because they require native sockets or threads.
 wasm = [
     "syntax", "cbor", "crypto", "mst", "repo", "car", "star", "lexicon",
-    "service-auth", "xrpc", "identity", "streaming", "labeling", "oauth", "api", "jetstream",
+    "service-auth", "xrpc", "identity", "streaming", "labeling", "oauth", "api", "jetstream", "space",
 ]
 
 # === Always-on dependencies (used by many modules) ===
@@ -211,6 +215,8 @@ hickory-resolver = { workspace = true, optional = true }
 tokio-tungstenite = { workspace = true, optional = true }
 # jetstream (native): bounded zstd block/frame decode via libzstd.
 zstd = { version = "0.14", optional = true }
+# space (native): BLAKE3 XOF for LtHash (with SIMD acceleration).
+blake3 = { version = "1", optional = true }
 
 [target.'cfg(target_arch = "aarch64")'.dependencies]
 # secp256k1: `k256` and `p256` sign with RFC 6979 nonces hashed by sha2 0.10,
@@ -241,6 +247,8 @@ getrandom-03 = { package = "getrandom", version = "0.3", features = ["wasm_js"],
 # libzstd C build is unavailable. Decode-only; must agree byte-for-byte with the
 # native `zstd` path on the shared golden corpus.
 ruzstd = { version = "0.9", optional = true }
+# space (wasm): pure-Rust BLAKE3 XOF for LtHash.
+blake3 = { version = "1", default-features = false, features = ["pure"], optional = true }
 
 [dev-dependencies]
 brotli = "8"
