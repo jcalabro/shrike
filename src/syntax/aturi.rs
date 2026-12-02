@@ -4,22 +4,40 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::syntax::{AtIdentifier, Nsid, RecordKey, SyntaxError};
+use crate::syntax::spaceref::{MAX_AT_URI_LEN, SPACE_URI_PREFIX};
+use crate::syntax::{AtIdentifier, Did, Handle, Nsid, RecordKey, SpaceRef, SyntaxError};
 
-/// A validated AT Protocol URI (e.g. `"at://did:plc:abc123/app.bsky.feed.post/tid"`).
+/// A validated AT Protocol URI:
+/// - Public: `"at://<authority>[/<collection>[/<rkey>]][#<fragment>]"`
+/// - Space ref: `"at:space/<spaceDid>/<spaceType>/<skey>[#<fragment>]"`
+/// - Space record: `"at:space/<spaceDid>/<spaceType>/<skey>/<authorDid>/<collection>/<rkey>[#<fragment>]"`
 ///
 /// Guaranteed to be valid on construction. Use `TryFrom<&str>` or `.parse()`.
-///
-/// Format: `at://<authority>[/<collection>[/<rkey>]][#<fragment>]`, where the
-/// fragment is a percent-encoded JSON pointer (`#/text`).
+/// Fragments, when present, are percent-encoded JSON pointers (`#/text`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AtUri(String);
 
 impl AtUri {
-    /// Returns the authority portion (DID or handle).
+    /// Returns `true` if this URI addresses permissioned space data (`at:space/...`).
+    pub fn is_space(&self) -> bool {
+        self.0.starts_with(SPACE_URI_PREFIX)
+    }
+
+    /// Returns `true` if this URI is a 3-segment space reference with no fragment.
+    pub fn is_space_ref(&self) -> bool {
+        self.is_space() && self.fragment().is_none() && self.author_did().is_none()
+    }
+
+    /// Returns the authority portion (DID or handle) for public `at://` URIs.
     ///
     /// For `"at://did:plc:abc123/app.bsky.feed.post/tid"` returns `"did:plc:abc123"`.
+    /// For `at:space/...` URIs, returns `""` so callers never confuse
+    /// `space_did` with `author_did`. Use [`AtUri::space_did`] or
+    /// [`AtUri::author_did`] instead.
     pub fn authority(&self) -> &str {
+        if self.is_space() {
+            return "";
+        }
         // Safety: validated on construction — always has "at://<authority>" form.
         let rest = self.after_scheme();
         match rest.find('/') {
@@ -28,8 +46,66 @@ impl AtUri {
         }
     }
 
+    /// Returns the space authority DID for `at:space/...` URIs, or `None` for public URIs.
+    pub fn space_did(&self) -> Option<&str> {
+        self.space_segment(0)
+    }
+
+    /// Returns the space type NSID for `at:space/...` URIs, or `None` for public URIs.
+    pub fn space_type(&self) -> Option<&str> {
+        self.space_segment(1)
+    }
+
+    /// Returns the space key (`skey`) for `at:space/...` URIs, or `None` for public URIs.
+    pub fn space_key(&self) -> Option<&str> {
+        self.space_segment(2)
+    }
+
+    /// Returns the [`SpaceRef`] this space URI belongs to (works for both
+    /// 3-segment space refs and 6-segment space record URIs, stripping any
+    /// record path or `#fragment`), or `None` for public `at://` URIs.
+    pub fn space_ref(&self) -> Option<SpaceRef> {
+        let space_did = self.space_did()?;
+        let space_type = self.space_type()?;
+        let skey = self.space_key()?;
+        let mut s = String::with_capacity(
+            SPACE_URI_PREFIX.len() + space_did.len() + 1 + space_type.len() + 1 + skey.len(),
+        );
+        s.push_str(SPACE_URI_PREFIX);
+        s.push_str(space_did);
+        s.push('/');
+        s.push_str(space_type);
+        s.push('/');
+        s.push_str(skey);
+        Some(SpaceRef::from_validated(s))
+    }
+
+    /// Returns the author DID of the record.
+    ///
+    /// - For 6-segment `at:space/...` record URIs: returns `Some(authorDid)`.
+    /// - For 3-segment `at:space/...` space refs: returns `None`.
+    /// - For public `at://` URIs: returns `Some(did)` when the authority is a DID,
+    ///   or `None` when it is a handle.
+    pub fn author_did(&self) -> Option<&str> {
+        if self.is_space() {
+            return self.space_segment(3);
+        }
+        let auth = self.authority();
+        if auth.starts_with("did:") {
+            Some(auth)
+        } else {
+            None
+        }
+    }
+
     /// Returns the collection NSID path segment, or `None` if not present.
+    ///
+    /// Works uniformly for both public `at://` URIs and 6-segment `at:space/...`
+    /// record URIs (returns `None` for 3-segment space refs).
     pub fn collection(&self) -> Option<&str> {
+        if self.is_space() {
+            return self.space_segment(4);
+        }
         let rest = self.after_scheme();
         let after_auth = match rest.find('/') {
             Some(idx) => &rest[idx + 1..],
@@ -45,7 +121,13 @@ impl AtUri {
     }
 
     /// Returns the record key path segment, or `None` if not present.
+    ///
+    /// Works uniformly for both public `at://` URIs and 6-segment `at:space/...`
+    /// record URIs (returns `None` for 3-segment space refs).
     pub fn rkey(&self) -> Option<&str> {
+        if self.is_space() {
+            return self.space_segment(5);
+        }
         let rest = self.after_scheme();
         let after_auth = match rest.find('/') {
             Some(idx) => &rest[idx + 1..],
@@ -71,6 +153,74 @@ impl AtUri {
         self.0.split_once('#').map(|(_, f)| f)
     }
 
+    /// Returns a normalized copy of this URI:
+    /// - Preserves `"at:space/"` vs `"at://"`.
+    /// - Lowercases handle authorities (public URIs) and NSID authority
+    ///   segments (`space_type` and `collection`), while preserving DIDs,
+    ///   NSID name segments, record keys, and fragments.
+    pub fn normalize(&self) -> AtUri {
+        let mut s = String::with_capacity(self.0.len());
+        if self.is_space() {
+            s.push_str(SPACE_URI_PREFIX);
+            if let Some(sd) = self.space_did() {
+                s.push_str(sd);
+            }
+            if let Some(st) = self.space_type() {
+                s.push('/');
+                match Nsid::try_from(st) {
+                    Ok(n) => s.push_str(n.as_str()),
+                    Err(_) => s.push_str(st),
+                }
+            }
+            if let Some(sk) = self.space_key() {
+                s.push('/');
+                s.push_str(sk);
+            }
+            if let Some(author) = self.author_did() {
+                s.push('/');
+                s.push_str(author);
+                if let Some(coll) = self.collection() {
+                    s.push('/');
+                    match Nsid::try_from(coll) {
+                        Ok(n) => s.push_str(n.as_str()),
+                        Err(_) => s.push_str(coll),
+                    }
+                }
+                if let Some(rk) = self.rkey() {
+                    s.push('/');
+                    s.push_str(rk);
+                }
+            }
+        } else {
+            s.push_str("at://");
+            let auth = self.authority();
+            if auth.starts_with("did:") {
+                s.push_str(auth);
+            } else {
+                match Handle::try_from(auth) {
+                    Ok(h) => s.push_str(h.as_str()),
+                    Err(_) => s.push_str(auth),
+                }
+            }
+            if let Some(coll) = self.collection() {
+                s.push('/');
+                match Nsid::try_from(coll) {
+                    Ok(n) => s.push_str(n.as_str()),
+                    Err(_) => s.push_str(coll),
+                }
+            }
+            if let Some(rk) = self.rkey() {
+                s.push('/');
+                s.push_str(rk);
+            }
+        }
+        if let Some(frag) = self.fragment() {
+            s.push('#');
+            s.push_str(frag);
+        }
+        AtUri(s)
+    }
+
     /// Returns the inner string slice.
     pub fn as_str(&self) -> &str {
         &self.0
@@ -80,6 +230,16 @@ impl AtUri {
     fn after_scheme(&self) -> &str {
         let end = self.0.find('#').unwrap_or(self.0.len());
         &self.0[5..end] // skip "at://"
+    }
+
+    /// Return the `n`-th `/`-delimited segment after `"at:space/"` (before any `#fragment`).
+    fn space_segment(&self, n: usize) -> Option<&str> {
+        if !self.is_space() {
+            return None;
+        }
+        let end = self.0.find('#').unwrap_or(self.0.len());
+        let body = &self.0[SPACE_URI_PREFIX.len()..end];
+        body.split('/').nth(n)
     }
 }
 
@@ -108,7 +268,7 @@ impl AtUri {
         if raw.is_empty() {
             return Err(err("empty"));
         }
-        if raw.len() > 8192 {
+        if raw.len() > MAX_AT_URI_LEN {
             return Err(err("too long"));
         }
 
@@ -124,8 +284,12 @@ impl AtUri {
             None => raw,
         };
 
+        if let Some(rest) = uri.strip_prefix(SPACE_URI_PREFIX) {
+            return validate_space_uri_body(rest, raw);
+        }
+
         if !uri.starts_with("at://") {
-            return Err(err("must start with \"at://\""));
+            return Err(err("must start with \"at://\" or \"at:space/\""));
         }
 
         // The authority, NSID and record-key validators below each reject
@@ -192,6 +356,57 @@ impl AtUri {
         RecordKey::validate(rkey).map_err(|e| err(&format!("invalid record key: {e}")))?;
 
         Ok(())
+    }
+}
+
+/// Validate the body after `"at:space/"` (and before any `#fragment`) of a
+/// space AT-URI: either 3 segments (`spaceDid/spaceType/skey`) or 6 segments
+/// (`spaceDid/spaceType/skey/authorDid/collection/rkey`).
+fn validate_space_uri_body(rest: &str, raw: &str) -> Result<(), SyntaxError> {
+    let err = |msg: &str| SyntaxError::InvalidAtUri(format!("{raw:?}: {msg}"));
+
+    if rest.is_empty() {
+        return Err(err("empty space URI body"));
+    }
+    if rest.contains('?') {
+        return Err(err("query strings are not allowed in space URIs"));
+    }
+    if rest.ends_with('/') {
+        return Err(err("trailing slash is not allowed"));
+    }
+
+    let mut parts = rest.split('/');
+    let Some(space_did) = parts.next() else {
+        return Err(err("missing spaceDid"));
+    };
+    let Some(space_type) = parts.next() else {
+        return Err(err("missing spaceType"));
+    };
+    let Some(skey) = parts.next() else {
+        return Err(err("missing skey"));
+    };
+
+    Did::validate(space_did).map_err(|e| err(&format!("invalid spaceDid: {e}")))?;
+    Nsid::validate(space_type).map_err(|e| err(&format!("invalid spaceType: {e}")))?;
+    RecordKey::validate(skey).map_err(|e| err(&format!("invalid skey: {e}")))?;
+
+    match parts.next() {
+        None => Ok(()),
+        Some(author_did) => {
+            let Some(collection) = parts.next() else {
+                return Err(err("space record URI missing collection"));
+            };
+            let Some(rkey) = parts.next() else {
+                return Err(err("space record URI missing rkey"));
+            };
+            if parts.next().is_some() {
+                return Err(err("space URI has too many segments"));
+            }
+            Did::validate(author_did).map_err(|e| err(&format!("invalid authorDid: {e}")))?;
+            Nsid::validate(collection).map_err(|e| err(&format!("invalid collection: {e}")))?;
+            RecordKey::validate(rkey).map_err(|e| err(&format!("invalid rkey: {e}")))?;
+            Ok(())
+        }
     }
 }
 
@@ -542,5 +757,113 @@ mod tests {
         let json = serde_json::to_string(&u).unwrap();
         let parsed: AtUri = serde_json::from_str(&json).unwrap();
         assert_eq!(u, parsed);
+    }
+
+    #[test]
+    fn space_uri_ref_and_record_accessors() {
+        let space = "at:space/did:plc:asdf123/com.example.group/default";
+        let record = "at:space/did:plc:asdf123/com.example.group/default/did:plc:user1/com.atproto.feed.post/abc123";
+
+        let u_space = AtUri::try_from(space).unwrap();
+        assert!(u_space.is_space());
+        assert!(u_space.is_space_ref());
+        assert_eq!(u_space.authority(), "");
+        assert_eq!(u_space.space_did(), Some("did:plc:asdf123"));
+        assert_eq!(u_space.space_type(), Some("com.example.group"));
+        assert_eq!(u_space.space_key(), Some("default"));
+        assert_eq!(u_space.author_did(), None);
+        assert_eq!(u_space.collection(), None);
+        assert_eq!(u_space.rkey(), None);
+        assert_eq!(u_space.fragment(), None);
+        assert_eq!(u_space.space_ref().unwrap().as_str(), space);
+
+        let u_rec = AtUri::try_from(record).unwrap();
+        assert!(u_rec.is_space());
+        assert!(!u_rec.is_space_ref());
+        assert_eq!(u_rec.authority(), "");
+        assert_eq!(u_rec.space_did(), Some("did:plc:asdf123"));
+        assert_eq!(u_rec.space_type(), Some("com.example.group"));
+        assert_eq!(u_rec.space_key(), Some("default"));
+        assert_eq!(u_rec.author_did(), Some("did:plc:user1"));
+        assert_eq!(u_rec.collection(), Some("com.atproto.feed.post"));
+        assert_eq!(u_rec.rkey(), Some("abc123"));
+        assert_eq!(u_rec.space_ref().unwrap().as_str(), space);
+
+        let u_frag = AtUri::try_from(&format!("{space}#/frag")[..]).unwrap();
+        assert!(u_frag.is_space());
+        assert!(!u_frag.is_space_ref());
+        assert_eq!(u_frag.fragment(), Some("/frag"));
+        assert_eq!(u_frag.space_ref().unwrap().as_str(), space);
+
+        let u_pub_did = AtUri::try_from("at://did:plc:asdf123/com.atproto.feed.post/abc").unwrap();
+        assert!(!u_pub_did.is_space());
+        assert!(!u_pub_did.is_space_ref());
+        assert_eq!(u_pub_did.author_did(), Some("did:plc:asdf123"));
+        assert_eq!(u_pub_did.space_did(), None);
+        assert_eq!(u_pub_did.space_type(), None);
+        assert_eq!(u_pub_did.space_key(), None);
+        assert_eq!(u_pub_did.space_ref(), None);
+
+        let u_pub_handle =
+            AtUri::try_from("at://user.bsky.social/com.atproto.feed.post/abc").unwrap();
+        assert_eq!(u_pub_handle.author_did(), None);
+    }
+
+    #[test]
+    fn space_uri_rejects_invalid_cases() {
+        let space = "at:space/did:plc:asdf123/com.example.group/default";
+        for bad in [
+            "at:space",
+            "at:space/",
+            "at:space/did:plc:asdf123",
+            "at:space/did:plc:asdf123/com.example.group",
+            "at:space/did:plc:asdf123/short/default",
+            "at:space/did:plc:asdf123/com.example.group/..",
+            "at:space/did:plc:asdf123/com.example.group/.",
+            "at:space/user.bsky.social/com.example.group/default",
+            "at:space/did:plc/com.example.group/default",
+            "at:space//did:plc:asdf123/com.example.group/default",
+            "at:space/did:plc:asdf123/com.example.group/default/",
+            "at:space/did:plc:asdf123/com.example.group/default?foo=bar",
+            "at:space/did:plc:asdf123/com.example.group/default#",
+            "at:space/did:plc:asdf123/com.example.group/default#frag",
+            "ats://did:plc:asdf123/com.example.group/default",
+            "at://did:plc:asdf123/space/com.example.group/default",
+            &format!("{space}/user.bsky.social/com.atproto.feed.post/abc123"),
+            &format!("{space}/did:plc:user1"),
+            &format!("{space}/did:plc:user1/com.atproto.feed.post"),
+            &format!("{space}/did:plc:user1/com.atproto.feed.post/abc123/extra"),
+            &format!("{space}/did:plc:user1/short/abc123"),
+            &format!("{space}/did:plc:user1/com.atproto.feed.post/.."),
+            &format!("{space}/did:plc:user1/com.atproto.feed.post/%%%"),
+            &format!("{space}/did:plc:user1/com.atproto.feed.post/abc123/"),
+        ] {
+            assert!(AtUri::try_from(bad).is_err(), "should be invalid: {bad:?}");
+        }
+    }
+
+    #[test]
+    fn aturi_normalize_preserves_scheme_and_lowercases_authorities() {
+        let pub_u = AtUri::try_from("at://Alice.Bsky.Social/COM.Example.myPost/AbC#/Ptr").unwrap();
+        assert_eq!(
+            pub_u.normalize().as_str(),
+            "at://alice.bsky.social/com.example.myPost/AbC#/Ptr"
+        );
+
+        let sp_ref =
+            AtUri::try_from("at:space/did:plc:asdf123/COM.Example.myGroup/MyKey#/Ptr").unwrap();
+        assert_eq!(
+            sp_ref.normalize().as_str(),
+            "at:space/did:plc:asdf123/com.example.myGroup/MyKey#/Ptr"
+        );
+
+        let sp_rec = AtUri::try_from(
+            "at:space/did:plc:asdf123/COM.Example.myGroup/MyKey/did:plc:user1/COM.Atproto.Feed.myPost/RkEy",
+        )
+        .unwrap();
+        assert_eq!(
+            sp_rec.normalize().as_str(),
+            "at:space/did:plc:asdf123/com.example.myGroup/MyKey/did:plc:user1/com.atproto.feed.myPost/RkEy"
+        );
     }
 }

@@ -45,7 +45,7 @@ pub fn decode_varint(buf: &[u8]) -> Result<(u64, usize), CborError> {
 /// Decode a canonically (minimally) encoded unsigned varint per the
 /// multiformats unsigned-varint spec (at most 9 bytes / 63 bits, and a
 /// multi-byte encoding must not terminate with a zero byte).
-pub(crate) fn decode_varint_minimal(buf: &[u8]) -> Result<(u64, usize), CborError> {
+pub fn decode_varint_minimal(buf: &[u8]) -> Result<(u64, usize), CborError> {
     if buf.is_empty() {
         return Err(CborError::InvalidCbor("empty buffer for varint".into()));
     }
@@ -69,6 +69,43 @@ pub(crate) fn decode_varint_minimal(buf: &[u8]) -> Result<(u64, usize), CborErro
     }
 
     Err(CborError::InvalidCbor("truncated varint".into()))
+}
+
+/// Read a canonically (minimally) encoded unsigned varint from a [`std::io::Read`]
+/// stream (at most 9 bytes / 63 bits, rejecting overlong encodings like `80 00`).
+pub fn read_varint_minimal<R: std::io::Read>(reader: &mut R) -> Result<u64, CborError> {
+    let mut value: u64 = 0;
+    let mut shift = 0u32;
+    let mut byte = [0u8; 1];
+
+    for i in 0..9usize {
+        loop {
+            match reader.read(&mut byte) {
+                Ok(0) => {
+                    return Err(CborError::InvalidCbor(if i == 0 {
+                        "empty input for varint".into()
+                    } else {
+                        "truncated varint".into()
+                    }));
+                }
+                Ok(_) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(CborError::Io(e)),
+            }
+        }
+        let b = byte[0];
+        if b & 0x80 == 0 {
+            if i > 0 && b == 0 {
+                return Err(CborError::InvalidCbor("non-minimal varint encoding".into()));
+            }
+            value |= (b as u64) << shift;
+            return Ok(value);
+        }
+        value |= ((b & 0x7F) as u64) << shift;
+        shift += 7;
+    }
+
+    Err(CborError::InvalidCbor("varint too long".into()))
 }
 
 #[cfg(test)]
@@ -131,5 +168,57 @@ mod tests {
         let (val, len) = decode_varint(&[0x80, 0x01]).unwrap();
         assert_eq!(val, 128);
         assert_eq!(len, 2);
+    }
+
+    #[test]
+    fn varint_minimal_slice_and_stream_roundtrip() {
+        let values = [
+            0u64,
+            1,
+            127,
+            128,
+            255,
+            16383,
+            16384,
+            u32::MAX as u64,
+            (1u64 << 63) - 1,
+        ];
+        for v in values {
+            let mut buf = Vec::new();
+            encode_varint(v, &mut buf);
+            let (d1, len) = decode_varint_minimal(&buf).unwrap();
+            assert_eq!(d1, v);
+            assert_eq!(len, buf.len());
+
+            let mut cursor = std::io::Cursor::new(&buf);
+            let d2 = read_varint_minimal(&mut cursor).unwrap();
+            assert_eq!(d2, v);
+            assert_eq!(cursor.position() as usize, buf.len());
+        }
+    }
+
+    #[test]
+    fn varint_minimal_rejects_overlong_and_overflow() {
+        for bad in [
+            &[][..],
+            &[0x80],
+            &[0x80, 0x00],
+            &[0x81, 0x00],
+            &[0x80, 0x80, 0x00],
+            // 10-byte varint (exceeds 9-byte / 63-bit cap)
+            &[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01],
+            // 9 bytes all with continuation bit set
+            &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+        ] {
+            assert!(
+                decode_varint_minimal(bad).is_err(),
+                "slice should reject {bad:02x?}"
+            );
+            let mut cursor = std::io::Cursor::new(bad);
+            assert!(
+                read_varint_minimal(&mut cursor).is_err(),
+                "stream should reject {bad:02x?}"
+            );
+        }
     }
 }

@@ -140,7 +140,7 @@ pub mod jetstream;
 pub use crate::cbor::Cid;
 #[cfg(feature = "syntax")]
 pub use crate::syntax::{
-    AtIdentifier, AtUri, Datetime, Did, Handle, Language, Nsid, RecordKey, Tid, TidClock,
+    AtIdentifier, AtUri, Datetime, Did, Handle, Language, Nsid, RecordKey, SpaceRef, Tid, TidClock,
 };
 
 #[cfg(test)]

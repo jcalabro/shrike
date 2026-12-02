@@ -17,6 +17,7 @@ pub mod cid;
 pub mod decode;
 pub mod encode;
 pub mod json;
+pub mod record;
 pub mod value;
 pub mod varint;
 
@@ -25,7 +26,9 @@ pub mod bump;
 pub use cid::{Cid, Codec};
 pub use decode::Decoder;
 pub use encode::{Encoder, cbor_key_cmp, encode_text_map};
+pub use record::validate_atproto_record;
 pub use value::Value;
+pub use varint::{decode_varint_minimal, read_varint_minimal};
 
 pub use bump::BumpValue;
 
