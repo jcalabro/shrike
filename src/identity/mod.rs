@@ -56,7 +56,7 @@ pub mod plc;
 pub mod txt;
 
 pub use crate::outbound::AddressPolicy;
-pub use directory::Directory;
+pub use directory::{Directory, IdentityResolver};
 pub use handle::resolve_handle;
 pub use identity::{DidDocument, Identity, Service, ServiceEndpoint, VerificationMethod};
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]

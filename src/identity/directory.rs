@@ -6,6 +6,8 @@ use std::time::Duration;
 use crate::syntax::{Did, Handle};
 use tokio::sync::Mutex;
 
+use async_trait::async_trait;
+
 use crate::identity::Identity;
 use crate::identity::IdentityError;
 use crate::identity::did_web::resolve_did_web;
@@ -22,6 +24,43 @@ struct CacheEntry {
     generation: u64,
 }
 
+/// Abstraction over DID document resolution and cache invalidation.
+///
+/// Implemented for [`Directory`] and `Arc<T>` (where `T: IdentityResolver`),
+/// allowing Space clients, verifiers, and servers to be tested cleanly with
+/// in-memory mock resolvers.
+#[async_trait]
+pub trait IdentityResolver: Send + Sync {
+    /// Resolve a DID to its parsed DID document [`Identity`] without blocking
+    /// on bidirectional handle DNS/HTTPS verification.
+    async fn lookup_did_doc(&self, did: &Did) -> Result<Arc<Identity>, IdentityError>;
+
+    /// Evict any cached entry for `did`, forcing the next lookup to re-fetch.
+    async fn purge(&self, did: &Did);
+}
+
+#[async_trait]
+impl IdentityResolver for Directory {
+    async fn lookup_did_doc(&self, did: &Did) -> Result<Arc<Identity>, IdentityError> {
+        Directory::lookup_did_doc(self, did).await
+    }
+
+    async fn purge(&self, did: &Did) {
+        Directory::purge(self, did).await
+    }
+}
+
+#[async_trait]
+impl<T: IdentityResolver + ?Sized> IdentityResolver for Arc<T> {
+    async fn lookup_did_doc(&self, did: &Did) -> Result<Arc<Identity>, IdentityError> {
+        (**self).lookup_did_doc(did).await
+    }
+
+    async fn purge(&self, did: &Did) {
+        (**self).purge(did).await
+    }
+}
+
 /// A caching identity resolver that supports `did:plc` and `did:web`, plus
 /// handle resolution (DNS `_atproto` TXT and HTTPS `.well-known/atproto-did`)
 /// with bidirectional handle/DID verification.
@@ -30,6 +69,7 @@ pub struct Directory {
     http: reqwest::Client,
     address_policy: AddressPolicy,
     cache: Mutex<HashMap<Did, CacheEntry>>,
+    doc_cache: Mutex<HashMap<Did, CacheEntry>>,
     generation: AtomicU64,
     ttl: Duration,
     capacity: usize,
@@ -69,6 +109,7 @@ impl Directory {
             http: crate::outbound::hardened_client(policy),
             address_policy: policy,
             cache: Mutex::new(HashMap::new()),
+            doc_cache: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
             ttl: DEFAULT_TTL,
             capacity: DEFAULT_CAPACITY,
@@ -125,15 +166,7 @@ impl Directory {
         }
 
         // Resolve via the appropriate method.
-        let doc = match did.method() {
-            "plc" => self.plc.resolve(did).await?,
-            "web" => resolve_did_web(did, &self.http, self.address_policy).await?,
-            method => {
-                return Err(IdentityError::NotFound(format!(
-                    "unsupported DID method: {method}"
-                )));
-            }
-        };
+        let doc = self.resolve_did_document(did).await?;
 
         let mut identity = Identity::from_document(doc)?;
 
@@ -149,17 +182,86 @@ impl Directory {
         };
 
         let identity = Arc::new(identity);
+        self.insert_cache(&self.cache, did, &identity, generation)
+            .await;
 
-        // Store in cache, evicting one stale entry if at capacity.
-        let mut cache = self.cache.lock().await;
+        Ok(identity)
+    }
+
+    /// Resolve a DID to its parsed DID document [`Identity`] without blocking
+    /// on DNS/HTTPS bidirectional handle verification.
+    ///
+    /// Uses the verified `lookup_did` cache if a fresh entry is already present,
+    /// otherwise uses a separate document-only cache (with `handle: None`) so
+    /// unverified handles can never poison [`Directory::lookup_did`].
+    pub async fn lookup_did_doc(&self, did: &Did) -> Result<Arc<Identity>, IdentityError> {
+        let generation = self.generation.load(Ordering::Acquire);
+        let now = crate::platform::unix_time_millis();
+
+        // Reuse a fresh verified entry if one is already cached.
+        {
+            let cache = self.cache.lock().await;
+            if let Some(entry) = cache.get(did)
+                && entry.expires_at_millis > now
+                && entry.generation == generation
+            {
+                return Ok(Arc::clone(&entry.identity));
+            }
+        }
+
+        // Check doc-only cache.
+        {
+            let cache = self.doc_cache.lock().await;
+            if let Some(entry) = cache.get(did)
+                && entry.expires_at_millis > now
+                && entry.generation == generation
+            {
+                return Ok(Arc::clone(&entry.identity));
+            }
+        }
+
+        let doc = self.resolve_did_document(did).await?;
+        let mut identity = Identity::from_document(doc)?;
+        // Handle was not bidirectionally verified; clear to None so callers
+        // cannot mistake an unverified claim for a verified handle.
+        identity.handle = None;
+        let identity = Arc::new(identity);
+
+        self.insert_cache(&self.doc_cache, did, &identity, generation)
+            .await;
+
+        Ok(identity)
+    }
+
+    async fn resolve_did_document(
+        &self,
+        did: &Did,
+    ) -> Result<crate::identity::DidDocument, IdentityError> {
+        match did.method() {
+            "plc" => self.plc.resolve(did).await,
+            "web" => resolve_did_web(did, &self.http, self.address_policy).await,
+            method => Err(IdentityError::NotFound(format!(
+                "unsupported DID method: {method}"
+            ))),
+        }
+    }
+
+    async fn insert_cache(
+        &self,
+        mutex: &Mutex<HashMap<Did, CacheEntry>>,
+        did: &Did,
+        identity: &Arc<Identity>,
+        generation: u64,
+    ) {
+        let mut cache = mutex.lock().await;
         if self.generation.load(Ordering::Acquire) != generation {
-            return Ok(identity);
+            return;
         }
         if cache.len() >= self.capacity && !cache.contains_key(did) {
-            // Simple eviction: remove the first expired entry found, or any entry.
+            let now = crate::platform::unix_time_millis();
             let expired_key = cache
                 .iter()
-                .find(|(_, e)| e.expires_at_millis <= crate::platform::unix_time_millis())
+                .find(|(_, e)| e.expires_at_millis <= now)
                 .map(|(k, _)| k.clone());
             if let Some(k) = expired_key {
                 cache.remove(&k);
@@ -170,20 +272,19 @@ impl Directory {
         cache.insert(
             did.clone(),
             CacheEntry {
-                identity: Arc::clone(&identity),
+                identity: Arc::clone(identity),
                 expires_at_millis: crate::platform::unix_time_millis()
                     .saturating_add(u64::try_from(self.ttl.as_millis()).unwrap_or(u64::MAX)),
                 generation,
             },
         );
-
-        Ok(identity)
     }
 
     /// Remove a cached DID entry, forcing the next lookup to resolve it again.
     pub async fn purge(&self, did: &Did) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.cache.lock().await.remove(did);
+        self.doc_cache.lock().await.remove(did);
     }
 }
 
@@ -239,5 +340,57 @@ mod tests {
         let d = did("did:plc:z72i7hdynmk6r22z27h6tvur");
         let h = Handle::try_from("ghost.bsky.social").unwrap();
         assert_eq!(verify_declared_handle(h, None, &d), None);
+    }
+
+    #[tokio::test]
+    async fn lookup_did_doc_skips_handle_verification_and_caches() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_task = Arc::clone(&hits);
+        let target_did = "did:plc:z72i7hdynmk6r22z27h6tvur";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                hits_task.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let body = format!(
+                    r##"{{"id":"{target_did}","alsoKnownAs":["at://nonexistent.invalid"],"verificationMethod":[],"service":[{{"id":"#atproto_pds","type":"AtprotoPersonalDataServer","serviceEndpoint":"https://pds.example.com"}}]}}"##
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let dir = Arc::new(Directory::with_plc_url(&format!("http://{addr}")));
+        let d = did(target_did);
+
+        // First call resolves from PLC without attempting DNS for nonexistent.invalid.
+        let id1 = IdentityResolver::lookup_did_doc(&dir, &d).await.unwrap();
+        assert_eq!(id1.pds_endpoint(), Some("https://pds.example.com"));
+        assert!(id1.handle.is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Second call hits doc_cache.
+        let id2 = dir.lookup_did_doc(&d).await.unwrap();
+        assert_eq!(id2.pds_endpoint(), Some("https://pds.example.com"));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Purge forces re-fetch.
+        IdentityResolver::purge(&dir, &d).await;
+        let _id3 = dir.lookup_did_doc(&d).await.unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
 }

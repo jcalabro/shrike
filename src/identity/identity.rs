@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::crypto::VerifyingKey;
+use crate::crypto::{K256VerifyingKey, P256VerifyingKey, VerifyingKey, parse_multibase_key};
 use crate::syntax::{Did, Handle};
 use serde::Deserialize;
 
@@ -39,14 +39,39 @@ pub struct ServiceEndpoint {
 impl Identity {
     /// Get the PDS endpoint URL.
     pub fn pds_endpoint(&self) -> Option<&str> {
-        self.services
-            .get("#atproto_pds")
-            .map(|s| s.endpoint.as_str())
+        self.service_endpoint("#atproto_pds")
+    }
+
+    /// Get a service endpoint URL by fragment id (accepts both `"#atproto_pds"`
+    /// and `"atproto_pds"`, or custom `"#serviceId"` / `"serviceId"`).
+    pub fn service_endpoint(&self, fragment: &str) -> Option<&str> {
+        if fragment.starts_with('#') {
+            self.services.get(fragment).map(|s| s.endpoint.as_str())
+        } else {
+            let key = format!("#{fragment}");
+            self.services.get(&key).map(|s| s.endpoint.as_str())
+        }
     }
 
     /// Get the atproto signing key.
     pub fn signing_key(&self) -> Option<&dyn VerifyingKey> {
         self.keys.get("#atproto").map(|k| k.as_ref())
+    }
+
+    /// Get the P-256 KEM public key from `#atproto_kem`, rejecting non-P-256 keys.
+    pub fn kem_key(&self) -> Result<P256VerifyingKey, IdentityError> {
+        let key = self.keys.get("#atproto_kem").ok_or_else(|| {
+            IdentityError::NotFound(format!("missing #atproto_kem key for {}", self.did))
+        })?;
+        if key.jwt_alg() != "ES256" {
+            return Err(IdentityError::InvalidDocument(format!(
+                "#atproto_kem key for {} must be P-256 (got {})",
+                self.did,
+                key.jwt_alg()
+            )));
+        }
+        P256VerifyingKey::from_bytes(&key.to_bytes())
+            .map_err(|e| IdentityError::InvalidDocument(format!("invalid #atproto_kem key: {e}")))
     }
 
     /// The handle *declared* in the DID document's `alsoKnownAs`, if any.
@@ -74,31 +99,35 @@ impl Identity {
         // Extract verification keys, normalizing the method id to a canonical
         // relative fragment ("#atproto"). DID documents may use either the
         // relative form ("#atproto") or the fully-qualified form
-        // ("did:plc:xxx#atproto"); real did:plc documents use the latter, so we
-        // must normalize both to a single key form or signing_key() lookups
-        // miss. See atproto common-web findItemById / atmos fragmentFromID.
+        // ("did:plc:xxx#atproto"). Enforce controller matching (`None` or
+        // `Some(doc.id)`) and first-match precedence per fragment.
         let mut keys: HashMap<String, Box<dyn VerifyingKey>> = HashMap::new();
         for vm in &doc.verification_method {
+            if let Some(ref controller) = vm.controller
+                && controller != &doc.id
+            {
+                continue;
+            }
             if let Some(fragment) = normalize_fragment(&vm.id, &doc.id)
+                && !keys.contains_key(&fragment)
                 && let Some(ref multibase) = vm.public_key_multibase
-                && let Ok(key) = crate::crypto::parse_did_key(&format!("did:key:{multibase}"))
+                && let Ok(key) = decode_verification_method_key(&vm.r#type, multibase)
             {
                 keys.insert(fragment, key);
             }
         }
 
-        // Extract services, normalizing the service id the same way.
+        // Extract services, normalizing the service id and keeping first-match per fragment.
         let mut services = HashMap::new();
         for svc in &doc.service {
             if let Some(fragment) = normalize_fragment(&svc.id, &doc.id) {
-                services.insert(
-                    fragment.clone(),
-                    ServiceEndpoint {
+                services
+                    .entry(fragment.clone())
+                    .or_insert_with(|| ServiceEndpoint {
                         id: fragment,
                         r#type: svc.r#type.clone(),
                         endpoint: svc.service_endpoint.clone(),
-                    },
-                );
+                    });
             }
         }
 
@@ -149,12 +178,47 @@ pub struct DidDocument {
     pub service: Vec<Service>,
 }
 
+/// Decode a verification method's `publicKeyMultibase` according to its `type`.
+///
+/// Supports `Multikey` (multicodec-prefixed), legacy
+/// `EcdsaSecp256r1VerificationKey2019` (bare 33B compressed or 65B uncompressed
+/// SEC1 P-256), and legacy `EcdsaSecp256k1VerificationKey2019` (bare 33B/65B
+/// SEC1 K-256).
+fn decode_verification_method_key(
+    vm_type: &str,
+    multibase: &str,
+) -> Result<Box<dyn VerifyingKey>, crate::crypto::CryptoError> {
+    match vm_type {
+        "EcdsaSecp256r1VerificationKey2019" => {
+            let rest = multibase.strip_prefix('z').ok_or_else(|| {
+                crate::crypto::CryptoError::InvalidKey("multibase key must start with 'z'".into())
+            })?;
+            let raw = bs58::decode(rest).into_vec().map_err(|e| {
+                crate::crypto::CryptoError::InvalidKey(format!("base58 decode: {e}"))
+            })?;
+            Ok(Box::new(P256VerifyingKey::from_sec1_bytes(&raw)?))
+        }
+        "EcdsaSecp256k1VerificationKey2019" => {
+            let rest = multibase.strip_prefix('z').ok_or_else(|| {
+                crate::crypto::CryptoError::InvalidKey("multibase key must start with 'z'".into())
+            })?;
+            let raw = bs58::decode(rest).into_vec().map_err(|e| {
+                crate::crypto::CryptoError::InvalidKey(format!("base58 decode: {e}"))
+            })?;
+            Ok(Box::new(K256VerifyingKey::from_sec1_bytes(&raw)?))
+        }
+        _ => parse_multibase_key(multibase),
+    }
+}
+
 /// A verification method entry in a DID document.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VerificationMethod {
     pub id: String,
     pub r#type: String,
+    #[serde(default)]
+    pub controller: Option<String>,
     #[serde(default)]
     pub public_key_multibase: Option<String>,
 }
@@ -603,5 +667,154 @@ mod tests {
     fn directory_default_trait() {
         let dir = crate::identity::Directory::default();
         let _ = dir;
+    }
+
+    #[test]
+    fn kem_key_multikey_and_legacy_sec1_formats() {
+        use crate::crypto::{K256SigningKey, P256SigningKey, SigningKey};
+
+        let sk = P256SigningKey::generate();
+        let multikey = sk.public_key().multibase();
+        let legacy_comp = format!(
+            "z{}",
+            bs58::encode(sk.public_key().to_bytes()).into_string()
+        );
+        let legacy_uncomp = format!(
+            "z{}",
+            bs58::encode(sk.p256_public_key().to_uncompressed_bytes()).into_string()
+        );
+
+        let did = "did:plc:z72i7hdynmk6r22z27h6tvur";
+        for (vm_type, mb) in [
+            ("Multikey", multikey),
+            ("EcdsaSecp256r1VerificationKey2019", legacy_comp),
+            ("EcdsaSecp256r1VerificationKey2019", legacy_uncomp),
+        ] {
+            let json = format!(
+                r#"{{
+                    "id": "{did}",
+                    "verificationMethod": [{{
+                        "id": "{did}#atproto_kem",
+                        "type": "{vm_type}",
+                        "controller": "{did}",
+                        "publicKeyMultibase": "{mb}"
+                    }}]
+                }}"#
+            );
+            let doc: DidDocument = serde_json::from_str(&json).unwrap();
+            let id = Identity::from_document(doc).unwrap();
+            let kem = id.kem_key().unwrap();
+            assert_eq!(&kem, sk.p256_public_key(), "failed for {vm_type}");
+        }
+
+        // K-256 key at #atproto_kem must be rejected.
+        let k256 = K256SigningKey::generate();
+        let json = format!(
+            r#"{{
+                "id": "{did}",
+                "verificationMethod": [{{
+                    "id": "{did}#atproto_kem",
+                    "type": "Multikey",
+                    "controller": "{did}",
+                    "publicKeyMultibase": "{}"
+                }}]
+            }}"#,
+            k256.public_key().multibase()
+        );
+        let doc: DidDocument = serde_json::from_str(&json).unwrap();
+        let id = Identity::from_document(doc).unwrap();
+        assert!(matches!(
+            id.kem_key(),
+            Err(IdentityError::InvalidDocument(_))
+        ));
+    }
+
+    #[test]
+    fn foreign_controller_rejected_and_first_match_precedence() {
+        use crate::crypto::{P256SigningKey, SigningKey};
+
+        let first = P256SigningKey::generate();
+        let second = P256SigningKey::generate();
+        let foreign = P256SigningKey::generate();
+        let did = "did:plc:z72i7hdynmk6r22z27h6tvur";
+
+        let json = format!(
+            r##"{{
+                "id": "{did}",
+                "verificationMethod": [
+                    {{
+                        "id": "#atproto_kem",
+                        "type": "Multikey",
+                        "controller": "did:plc:attacker0000000000000000",
+                        "publicKeyMultibase": "{}"
+                    }},
+                    {{
+                        "id": "{did}#atproto_kem",
+                        "type": "Multikey",
+                        "controller": "{did}",
+                        "publicKeyMultibase": "{}"
+                    }},
+                    {{
+                        "id": "#atproto_kem",
+                        "type": "Multikey",
+                        "controller": "{did}",
+                        "publicKeyMultibase": "{}"
+                    }}
+                ],
+                "service": [
+                    {{
+                        "id": "#atproto_pds",
+                        "type": "AtprotoPersonalDataServer",
+                        "serviceEndpoint": "https://first.example.com"
+                    }},
+                    {{
+                        "id": "{did}#atproto_pds",
+                        "type": "AtprotoPersonalDataServer",
+                        "serviceEndpoint": "https://second.example.com"
+                    }}
+                ]
+            }}"##,
+            foreign.public_key().multibase(),
+            first.public_key().multibase(),
+            second.public_key().multibase(),
+        );
+        let doc: DidDocument = serde_json::from_str(&json).unwrap();
+        let id = Identity::from_document(doc).unwrap();
+        // Foreign controller skipped; first valid entry wins over second.
+        assert_eq!(&id.kem_key().unwrap(), first.p256_public_key());
+        assert_eq!(
+            id.service_endpoint("atproto_pds"),
+            Some("https://first.example.com")
+        );
+        assert_eq!(
+            id.service_endpoint("#atproto_pds"),
+            Some("https://first.example.com")
+        );
+    }
+
+    #[test]
+    fn legacy_k256_did_document_interop() {
+        // From @atproto/identity tests/did-document.test.ts
+        let doc_json = r##"{
+            "id": "did:plc:yk4dd2qkboz2yv6tpubpc6co",
+            "alsoKnownAs": ["at://dholms.xyz"],
+            "verificationMethod": [{
+                "id": "#atproto",
+                "type": "EcdsaSecp256k1VerificationKey2019",
+                "controller": "did:plc:yk4dd2qkboz2yv6tpubpc6co",
+                "publicKeyMultibase": "zQYEBzXeuTM9UR3rfvNag6L3RNAs5pQZyYPsomTsgQhsxLdEgCrPTLgFna8yqCnxPpNT7DBk6Ym3dgPKNu86vt9GR"
+            }],
+            "service": [{
+                "id": "#atproto_pds",
+                "type": "AtprotoPersonalDataServer",
+                "serviceEndpoint": "https://bsky.social"
+            }]
+        }"##;
+        let doc: DidDocument = serde_json::from_str(doc_json).unwrap();
+        let id = Identity::from_document(doc).unwrap();
+        assert_eq!(
+            id.signing_key().unwrap().did_key(),
+            "did:key:zQ3shXjHeiBuRCKmM36cuYnm7YEMzhGnCmCyW92sRJ9pribSF"
+        );
     }
 }
