@@ -37,7 +37,11 @@ impl Error {
             Error::Network(e) => {
                 // Network errors (timeouts, connection resets/refused, mid-stream
                 // body errors) are transient; URL/builder errors are not.
-                e.is_timeout() || e.is_connect() || e.is_body() || e.is_request()
+                #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+                if e.is_connect() {
+                    return true;
+                }
+                e.is_timeout() || e.is_body() || e.is_request()
             }
             Error::Json(_) | Error::ResponseTooLarge { .. } => false,
         }
