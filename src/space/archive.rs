@@ -121,6 +121,12 @@ pub fn write_repo_star<W: Write>(
     commit: &SpaceCommit,
     records: &[(Nsid, RecordKey, Vec<u8>)],
 ) -> Result<W, SpaceError> {
+    if commit.ver != COMMIT_VERSION {
+        return Err(SpaceError::InvalidArchive(format!(
+            "unsupported repo STAR version: {}",
+            commit.ver
+        )));
+    }
     let rev_str = commit.rev.to_string();
     let meta = Value::Map(vec![
         ("$type", Value::Text(SPACE_REPO_STAR_TYPE)),
@@ -128,7 +134,7 @@ pub fn write_repo_star<W: Write>(
         ("repo", Value::Text(commit.repo.as_str())),
         ("rev", Value::Text(&rev_str)),
         ("space", Value::Text(commit.space.as_str())),
-        ("ver", Value::Unsigned(commit.ver as u64)),
+        ("ver", Value::Unsigned(COMMIT_VERSION as u64)),
     ]);
     let meta_bytes = encode_value(&meta)?;
     let mut w = Writer::new(writer, &meta_bytes)?;
@@ -175,7 +181,9 @@ fn parse_repo_star_meta<R: Read>(star: &Reader<R>) -> Result<SpaceCommit, SpaceE
         match (k, v) {
             ("$type", _) => {}
             ("ver", Value::Unsigned(n)) => {
-                ver = i64::try_from(n).ok();
+                ver = Some(i64::try_from(n).map_err(|_| {
+                    SpaceError::InvalidArchive(format!("unsupported repo STAR version: {n}"))
+                })?);
             }
             ("ver", Value::Signed(n)) => ver = Some(n),
             ("repo", Value::Text(s)) => repo = Some(s),

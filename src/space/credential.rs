@@ -89,14 +89,8 @@ impl ReplayStore for MemoryReplayStore {
         if map.len() >= self.max_entries {
             map.retain(|_, exp| *exp > now);
             if map.len() >= self.max_entries {
-                // Fail-closed or evict earliest-expiring entry when saturated.
-                if let Some(oldest_key) = map
-                    .iter()
-                    .min_by_key(|(_, exp)| **exp)
-                    .map(|(k, _)| k.clone())
-                {
-                    map.remove(&oldest_key);
-                }
+                // Fail-closed: never evict live entries when saturated.
+                return Ok(false);
             }
         }
         map.insert(key, expires_at_sec);
@@ -161,12 +155,12 @@ struct JwtHeader {
     kid: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct CnfClaim {
     kid: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct JwtPayload {
     iss: String,
     sub: String,
@@ -341,10 +335,11 @@ pub async fn verify_delegation_token<R: IdentityResolver + ?Sized>(
     .await?;
 
     if let Some(store) = replay_store {
+        let scope = format!("{DELEGATION_TOKEN_TYP}:{iss}");
         let fresh = store.check_and_record(
-            DELEGATION_TOKEN_TYP,
+            &scope,
             &parsed.payload.jti,
-            parsed.payload.exp + CLOCK_SKEW_SEC,
+            parsed.payload.exp.saturating_add(CLOCK_SKEW_SEC),
         )?;
         if !fresh {
             return Err(SpaceError::TokenReplayed);
@@ -503,10 +498,11 @@ pub async fn verify_client_attestation<J: ClientJwksResolver + ?Sized>(
     }
 
     if let Some(store) = replay_store {
+        let scope = format!("{CLIENT_ATTESTATION_TYP}:{}", parsed.payload.iss);
         let fresh = store.check_and_record(
-            CLIENT_ATTESTATION_TYP,
+            &scope,
             &parsed.payload.jti,
-            parsed.payload.exp + CLOCK_SKEW_SEC,
+            parsed.payload.exp.saturating_add(CLOCK_SKEW_SEC),
         )?;
         if !fresh {
             return Err(SpaceError::TokenReplayed);
@@ -605,24 +601,28 @@ fn check_alg_supported(alg: &str) -> Result<(), SpaceError> {
 }
 
 fn check_timing(iat: i64, exp: i64, max_ttl: i64) -> Result<(), SpaceError> {
-    if exp <= iat {
+    if iat < 0 || exp <= iat {
         return Err(SpaceError::InvalidToken(
-            "token exp must be greater than iat".into(),
+            "token exp must be greater than non-negative iat".into(),
         ));
     }
-    if exp - iat > max_ttl {
+    let lifetime = exp
+        .checked_sub(iat)
+        .ok_or_else(|| SpaceError::InvalidToken("token lifetime overflow".into()))?;
+    if lifetime > max_ttl {
         return Err(SpaceError::InvalidToken(format!(
-            "token lifetime {}s exceeds maximum {max_ttl}s",
-            exp - iat
+            "token lifetime {lifetime}s exceeds maximum {max_ttl}s"
         )));
     }
     let now = now_sec();
-    if iat > now + CLOCK_SKEW_SEC {
+    let max_iat = now.saturating_add(CLOCK_SKEW_SEC);
+    if iat > max_iat {
         return Err(SpaceError::InvalidToken(
             "token iat is in the future".into(),
         ));
     }
-    if now - CLOCK_SKEW_SEC >= exp {
+    let min_exp = now.saturating_sub(CLOCK_SKEW_SEC);
+    if min_exp >= exp {
         return Err(SpaceError::TokenExpired);
     }
     Ok(())
@@ -937,6 +937,155 @@ mod tests {
             verify_space_credential(&bad_cred, Some(&space), &resolver)
                 .await
                 .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_timing_overflow_wrong_typ_kid_curve_aud_and_full_replay_store() {
+        // Timing overflow & boundary checks (no panic in debug, no wrap in release).
+        assert!(check_timing(i64::MIN, i64::MAX, 60).is_err());
+        assert!(check_timing(-10, 10, 60).is_err());
+        let now = now_sec();
+        assert!(check_timing(now + CLOCK_SKEW_SEC + 10, now + CLOCK_SKEW_SEC + 20, 60).is_err());
+        assert!(matches!(
+            check_timing(now - 60, now - CLOCK_SKEW_SEC - 1, 60),
+            Err(SpaceError::TokenExpired)
+        ));
+        assert!(check_timing(now, now + 61, 60).is_err());
+
+        // Full replay store fails closed rather than evicting live entries.
+        let store = MemoryReplayStore::new(1);
+        assert!(store.check_and_record("scope:a", "jti1", now + 60).unwrap());
+        assert!(!store.check_and_record("scope:a", "jti2", now + 60).unwrap());
+        // Live entry jti1 must still be blocked.
+        assert!(!store.check_and_record("scope:a", "jti1", now + 60).unwrap());
+
+        // Cross-issuer jti isolation in replay store.
+        let store2 = MemoryReplayStore::new(10);
+        assert!(
+            store2
+                .check_and_record("typ:did:plc:a", "same-jti", now + 60)
+                .unwrap()
+        );
+        assert!(
+            store2
+                .check_and_record("typ:did:plc:b", "same-jti", now + 60)
+                .unwrap()
+        );
+
+        // Wrong typ, wrong kid, non-string aud, and ES256K vs P-256 curve mismatch.
+        let alice = Did::try_from("did:plc:ewvi7nxzyoun6zhxrhs64oiz").unwrap();
+        let space = SpaceRef::parse(
+            "at:space/did:plc:ewvi7nxzyoun6zhxrhs64oiz/app.bsky.space.personal/self",
+        )
+        .unwrap();
+        let sk_p256 = P256SigningKey::generate();
+        let sk_k256 = crate::crypto::K256SigningKey::generate();
+        let resolver = MockResolver::new();
+        resolver.insert_key(&alice, sk_p256.public_key());
+
+        let base_payload = JwtPayload {
+            iss: alice.as_str().to_owned(),
+            sub: space.as_str().to_owned(),
+            aud: Some(serde_json::Value::String("did:plc:host#atproto_pds".into())),
+            iat: now,
+            exp: now + 30,
+            jti: random_jti(),
+            cnf: None,
+        };
+
+        // Wrong typ
+        let wrong_typ = sign_jwt(
+            &JwtHeader {
+                alg: "ES256".into(),
+                typ: "JWT".into(),
+                kid: Some("#atproto".into()),
+            },
+            &base_payload,
+            &sk_p256,
+        )
+        .unwrap();
+        assert!(
+            verify_delegation_token(
+                &wrong_typ,
+                "did:plc:host#atproto_pds",
+                None,
+                &resolver,
+                None
+            )
+            .await
+            .is_err()
+        );
+
+        // Wrong kid
+        let wrong_kid = sign_jwt(
+            &JwtHeader {
+                alg: "ES256".into(),
+                typ: DELEGATION_TOKEN_TYP.into(),
+                kid: Some("#other".into()),
+            },
+            &base_payload,
+            &sk_p256,
+        )
+        .unwrap();
+        assert!(
+            verify_delegation_token(
+                &wrong_kid,
+                "did:plc:host#atproto_pds",
+                None,
+                &resolver,
+                None
+            )
+            .await
+            .is_err()
+        );
+
+        // Non-string aud (array)
+        let mut array_aud_payload = base_payload.clone();
+        array_aud_payload.aud = Some(serde_json::json!(["did:plc:host#atproto_pds"]));
+        let array_aud = sign_jwt(
+            &JwtHeader {
+                alg: "ES256".into(),
+                typ: DELEGATION_TOKEN_TYP.into(),
+                kid: Some("#atproto".into()),
+            },
+            &array_aud_payload,
+            &sk_p256,
+        )
+        .unwrap();
+        assert!(
+            verify_delegation_token(
+                &array_aud,
+                "did:plc:host#atproto_pds",
+                None,
+                &resolver,
+                None
+            )
+            .await
+            .is_err()
+        );
+
+        // ES256K token checked against P-256 DID doc key
+        let wrong_curve = sign_jwt(
+            &JwtHeader {
+                alg: "ES256K".into(),
+                typ: DELEGATION_TOKEN_TYP.into(),
+                kid: Some("#atproto".into()),
+            },
+            &base_payload,
+            &sk_k256,
+        )
+        .unwrap();
+        assert!(
+            verify_delegation_token(
+                &wrong_curve,
+                "did:plc:host#atproto_pds",
+                None,
+                &resolver,
+                None,
+            )
+            .await
+            .is_err()
         );
     }
 }

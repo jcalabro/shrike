@@ -8,6 +8,7 @@
 //! - Item (`bare_item;param=val`)
 //! - BareItem: Integer, String, Token, ByteSequence (`:base64:`), Boolean (`?0`/`?1`)
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use crate::space::SpaceError;
@@ -16,10 +17,12 @@ use crate::space::SpaceError;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BareItem {
     Integer(i64),
+    Decimal(String),
     String(String),
     Token(String),
     ByteSequence(Vec<u8>),
     Boolean(bool),
+    Date(i64),
 }
 
 /// Ordered list of parameters (`;key` or `;key=bare_item`), preserving insertion
@@ -83,6 +86,7 @@ pub fn parse_dictionary(input: &str) -> Result<Dictionary, SpaceError> {
     let mut p = Parser::new(input.as_bytes());
     p.skip_sp();
     let mut members: Vec<(String, Member)> = Vec::new();
+    let mut index_by_key: HashMap<String, usize> = HashMap::new();
 
     while !p.is_eof() {
         let key = p.parse_key()?;
@@ -99,9 +103,11 @@ pub fn parse_dictionary(input: &str) -> Result<Dictionary, SpaceError> {
 
         // RFC 9651 §4.2.2: duplicate key overwrites previous value in place (preserving position)
         // or appends if new.
-        if let Some(existing) = members.iter_mut().find(|(k, _)| k == &key) {
-            existing.1 = member;
+        if let Some(&idx) = index_by_key.get(&key) {
+            members[idx].1 = member;
         } else {
+            let idx = members.len();
+            index_by_key.insert(key.clone(), idx);
             members.push((key, member));
         }
 
@@ -199,6 +205,7 @@ fn serialize_bare_item(item: &BareItem, out: &mut String) {
         BareItem::Integer(n) => {
             let _ = write!(out, "{n}");
         }
+        BareItem::Decimal(d) => out.push_str(d),
         BareItem::String(s) => {
             out.push('"');
             for b in s.bytes() {
@@ -216,6 +223,9 @@ fn serialize_bare_item(item: &BareItem, out: &mut String) {
             out.push(':');
         }
         BareItem::Boolean(b) => out.push_str(if *b { "?1" } else { "?0" }),
+        BareItem::Date(d) => {
+            let _ = write!(out, "@{d}");
+        }
     }
 }
 
@@ -324,6 +334,7 @@ impl<'a> Parser<'a> {
 
     fn parse_parameters(&mut self) -> Result<Parameters, SpaceError> {
         let mut params: Parameters = Vec::new();
+        let mut index_by_key: HashMap<String, usize> = HashMap::new();
         while self.peek() == Some(b';') {
             self.bump();
             self.skip_sp();
@@ -334,9 +345,11 @@ impl<'a> Parser<'a> {
             } else {
                 BareItem::Boolean(true)
             };
-            if let Some(existing) = params.iter_mut().find(|(k, _)| k == &key) {
-                existing.1 = val;
+            if let Some(&idx) = index_by_key.get(&key) {
+                params[idx].1 = val;
             } else {
+                let idx = params.len();
+                index_by_key.insert(key.clone(), idx);
                 params.push((key, val));
             }
         }
@@ -348,10 +361,11 @@ impl<'a> Parser<'a> {
             return Err(SpaceError::InvalidMac("unexpected end of bare item".into()));
         };
         match b {
-            b'-' | b'0'..=b'9' => self.parse_integer(),
+            b'-' | b'0'..=b'9' => self.parse_number(),
             b'"' => self.parse_string(),
             b':' => self.parse_byte_sequence(),
             b'?' => self.parse_boolean(),
+            b'@' => self.parse_date(),
             b'a'..=b'z' | b'A'..=b'Z' | b'*' => self.parse_token(),
             _ => Err(SpaceError::InvalidMac(format!(
                 "unexpected bare item char: 0x{b:02x}"
@@ -359,7 +373,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_integer(&mut self) -> Result<BareItem, SpaceError> {
+    fn parse_number(&mut self) -> Result<BareItem, SpaceError> {
         let start = self.pos;
         if self.peek() == Some(b'-') {
             self.pos += 1;
@@ -372,15 +386,38 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        let digit_len = self.pos - digits_start;
-        if digit_len == 0 || digit_len > 15 {
-            return Err(SpaceError::InvalidMac(
-                "invalid RFC 9651 integer length".into(),
-            ));
+        let int_digits = self.pos - digits_start;
+        if int_digits == 0 {
+            return Err(SpaceError::InvalidMac("invalid RFC 9651 number".into()));
         }
         if self.peek() == Some(b'.') {
+            if int_digits > 12 {
+                return Err(SpaceError::InvalidMac(
+                    "invalid RFC 9651 decimal integer length".into(),
+                ));
+            }
+            self.pos += 1;
+            let frac_start = self.pos;
+            while let Some(b) = self.peek() {
+                if b.is_ascii_digit() {
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            }
+            let frac_digits = self.pos - frac_start;
+            if frac_digits == 0 || frac_digits > 3 {
+                return Err(SpaceError::InvalidMac(
+                    "invalid RFC 9651 decimal fraction length".into(),
+                ));
+            }
+            let s = std::str::from_utf8(&self.bytes[start..self.pos])
+                .map_err(|_| SpaceError::InvalidMac("invalid decimal UTF-8".into()))?;
+            return Ok(BareItem::Decimal(s.to_owned()));
+        }
+        if int_digits > 15 {
             return Err(SpaceError::InvalidMac(
-                "decimals are not supported in ATProto space headers".into(),
+                "invalid RFC 9651 integer length".into(),
             ));
         }
         let s = std::str::from_utf8(&self.bytes[start..self.pos])
@@ -389,6 +426,16 @@ impl<'a> Parser<'a> {
             .parse()
             .map_err(|_| SpaceError::InvalidMac("integer parse failed".into()))?;
         Ok(BareItem::Integer(n))
+    }
+
+    fn parse_date(&mut self) -> Result<BareItem, SpaceError> {
+        if self.bump() != Some(b'@') {
+            return Err(SpaceError::InvalidMac("expected '@'".into()));
+        }
+        match self.parse_number()? {
+            BareItem::Integer(n) => Ok(BareItem::Date(n)),
+            _ => Err(SpaceError::InvalidMac("date must be an integer".into())),
+        }
     }
 
     fn parse_string(&mut self) -> Result<BareItem, SpaceError> {
@@ -462,9 +509,12 @@ impl<'a> Parser<'a> {
                         "invalid character in byte sequence".into(),
                     ));
                 }
-                let decoded = data_encoding::BASE64.decode(raw).map_err(|e| {
-                    SpaceError::InvalidMac(format!("invalid base64 in byte seq: {e}"))
-                })?;
+                let decoded = if raw.contains(&b'=') {
+                    data_encoding::BASE64.decode(raw)
+                } else {
+                    data_encoding::BASE64_NOPAD.decode(raw)
+                }
+                .map_err(|e| SpaceError::InvalidMac(format!("invalid base64 in byte seq: {e}")))?;
                 return Ok(BareItem::ByteSequence(decoded));
             }
             self.pos += 1;
@@ -523,6 +573,21 @@ mod tests {
         assert_eq!(
             serialize_dictionary(&d2),
             r#"ver=1, repo="did:plc:bob", data=:AAAA:"#
+        );
+        // Decimal, Date, and unpadded byte sequences in unrelated members are accepted.
+        let extra = r#"dec=1.25, dt=@1700000000, raw=:AQID:"#;
+        let d3 = parse_dictionary(extra).unwrap();
+        assert_eq!(d3.get_bare("dec"), Some(&BareItem::Decimal("1.25".into())));
+        assert_eq!(d3.get_bare("dt"), Some(&BareItem::Date(1_700_000_000)));
+        assert_eq!(
+            d3.get_bare("raw"),
+            Some(&BareItem::ByteSequence(vec![1, 2, 3]))
+        );
+        // Unpadded base64 byte sequence: `:AQ:` -> [1]
+        let unpadded = parse_dictionary("b=:AQ:").unwrap();
+        assert_eq!(
+            unpadded.get_bare("b"),
+            Some(&BareItem::ByteSequence(vec![1]))
         );
     }
 

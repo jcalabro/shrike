@@ -571,6 +571,21 @@ mod tests {
             Err(SpaceError::ContentIntegrity(_))
         ));
 
+        // verify_and_parse_commit_mac rejects mismatched expected repo or space.
+        let other_repo: Did = "did:plc:carol00000000000000000000".parse().unwrap();
+        assert!(matches!(
+            verify_and_parse_commit_mac(
+                &commit.space,
+                &other_repo,
+                &resp.covered_header_value,
+                &resp.signature_input,
+                &resp.signature,
+                &key_share,
+                &sender_secret,
+            ),
+            Err(SpaceError::ContentIntegrity(_))
+        ));
+
         // Record MAC + canonical CBOR CID body binding.
         let (r_share, r_sender) = encapsulate_mac_key(author_kem.p256_public_key()).unwrap();
         let r_accept = format_mac_request(MacProfile::Record, &r_share);

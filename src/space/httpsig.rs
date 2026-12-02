@@ -55,7 +55,7 @@ pub(crate) fn signature_base(
     for (comp, val) in components.iter().zip(values.iter()) {
         out.push_str(&serialize_item(comp));
         out.push_str(": ");
-        out.push_str(val.trim());
+        out.push_str(val.trim_matches([' ', '\t']));
         out.push('\n');
     }
     out.push_str("\"@signature-params\": ");
@@ -211,6 +211,7 @@ pub fn sign_credential_request(
 pub fn verify_credential_request(
     authorization: &str,
     audience: &str,
+    expected_audience: &Did,
     signature_input: &str,
     signature_header: &str,
     credential_key_did_key: &str,
@@ -223,6 +224,16 @@ pub fn verify_credential_request(
     if audience.is_empty() {
         return Err(SpaceError::InvalidSignature(
             "missing atproto-space-audience header".into(),
+        ));
+    }
+    if authorization.contains(['\r', '\n']) || audience.contains(['\r', '\n']) {
+        return Err(SpaceError::InvalidSignature(
+            "header value must not contain CR or LF".into(),
+        ));
+    }
+    if audience.trim_matches([' ', '\t']) != expected_audience.as_str() {
+        return Err(SpaceError::InvalidSignature(
+            "atproto-space-audience does not match expected audience".into(),
         ));
     }
 
@@ -282,6 +293,7 @@ mod tests {
         verify_credential_request(
             &hdrs.authorization,
             &hdrs.atproto_space_audience,
+            &aud,
             &hdrs.signature_input,
             &hdrs.signature,
             &sk.public_key().did_key(),
@@ -321,6 +333,7 @@ mod tests {
         verify_credential_request(
             auth,
             aud.as_str(),
+            &aud,
             &custom_input,
             &custom_sig,
             &sk.public_key().did_key(),
@@ -337,11 +350,25 @@ mod tests {
         let auth = "Atproto-Space-Credential eyJ.eyJ.sig";
         let hdrs = sign_credential_request(auth, &aud, &sk).unwrap();
 
-        // Wrong audience
+        // Wrong audience (header tampered)
         assert!(
             verify_credential_request(
                 auth,
                 "did:plc:carol00000000000000000000",
+                &aud,
+                &hdrs.signature_input,
+                &hdrs.signature,
+                &sk.public_key().did_key(),
+            )
+            .is_err()
+        );
+        // Cross-audience replay (valid signature for bob, replayed to carol)
+        let carol: Did = "did:plc:carol00000000000000000000".parse().unwrap();
+        assert!(
+            verify_credential_request(
+                auth,
+                aud.as_str(),
+                &carol,
                 &hdrs.signature_input,
                 &hdrs.signature,
                 &sk.public_key().did_key(),
@@ -353,6 +380,7 @@ mod tests {
             verify_credential_request(
                 auth,
                 aud.as_str(),
+                &aud,
                 &hdrs.signature_input,
                 &hdrs.signature,
                 &other.public_key().did_key(),
@@ -364,6 +392,7 @@ mod tests {
             verify_credential_request(
                 auth,
                 aud.as_str(),
+                &aud,
                 &hdrs.signature_input,
                 &hdrs.signature,
                 &k256.public_key().did_key(),
@@ -375,6 +404,7 @@ mod tests {
             verify_credential_request(
                 auth,
                 aud.as_str(),
+                &aud,
                 r#"sig=("atproto-space-audience" "authorization");tag="atproto-space-credential""#,
                 &hdrs.signature,
                 &sk.public_key().did_key(),
@@ -386,6 +416,7 @@ mod tests {
             verify_credential_request(
                 auth,
                 aud.as_str(),
+                &aud,
                 r#"sig=("authorization";sf "atproto-space-audience");tag="atproto-space-credential""#,
                 &hdrs.signature,
                 &sk.public_key().did_key(),
@@ -402,6 +433,7 @@ mod tests {
             verify_credential_request(
                 auth,
                 aud.as_str(),
+                &aud,
                 &dup,
                 &hdrs.signature,
                 &sk.public_key().did_key(),
