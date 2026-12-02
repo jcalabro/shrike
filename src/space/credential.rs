@@ -694,7 +694,7 @@ fn verify_key_bound_low_s(
         .map_err(|e| SpaceError::InvalidToken(format!("signature verification failed: {e}")))
 }
 
-fn now_sec() -> i64 {
+pub(crate) fn now_sec() -> i64 {
     (crate::platform::unix_time_millis() / 1000) as i64
 }
 

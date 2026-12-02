@@ -11,6 +11,7 @@
 //! - [`didrkey`]: `did:web` port escaping for ATProto record keys
 
 pub mod archive;
+pub mod client;
 pub mod credential;
 pub mod didrkey;
 pub mod error;
@@ -18,13 +19,20 @@ pub mod httpsig;
 pub mod kem;
 pub mod lthash;
 pub mod mac;
+pub mod manager;
+pub mod reader;
+#[cfg(feature = "xrpc-server")]
+pub mod server;
 pub mod sf;
+pub mod sync;
 
+pub use crate::outbound::AddressPolicy;
 pub use archive::{
     PolicyStateEntry, RepoStarArchive, RepoStarRecord, SPACE_META_STAR_TYPE, SPACE_REPO_STAR_TYPE,
     SPACE_STAR_OPTIONS, SpaceMetaArchive, SpaceMetaWriter, parse_record_path, read_repo_star,
     read_space_meta_star, verify_repo_star_with, write_repo_star, write_space_meta_star,
 };
+pub use client::SpaceClient;
 pub use credential::{
     CLIENT_ATTESTATION_MAX_AGE_SEC, CLIENT_ATTESTATION_TYP, CLOCK_SKEW_SEC, ClientJwksResolver,
     DELEGATION_MAX_AGE_SEC, DELEGATION_TOKEN_TYP, MemoryReplayStore, ReplayStore,
@@ -47,3 +55,15 @@ pub use mac::{
     parse_mac_request, sign_commit_mac, sign_record_mac, verify_and_parse_commit_mac,
     verify_commit_mac, verify_record_mac, verify_record_mac_and_value,
 };
+pub use manager::SpaceManager;
+pub use reader::{
+    CachedCredential, ClientAttestationSource, DelegationSource, NotifyRegistration, SpaceReader,
+    SpaceReaderBuilder, StaticClientAttestation, VerifiedRepoOpsPage, VerifiedRepoSnapshot,
+    VerifiedSpaceRecord,
+};
+#[cfg(feature = "xrpc-server")]
+pub use server::{
+    MacResponseSigner, NotifyHub, RevocationSet, SpaceCredentialAuth, SpaceCredentials,
+    verify_managed_space_caller,
+};
+pub use sync::{SyncEvent, SyncOutcome, SyncState};
