@@ -136,6 +136,8 @@ impl<R: Read> Iterator for Reader<R> {
     }
 }
 
+impl<R: Read> std::iter::FusedIterator for Reader<R> {}
+
 fn read_frame<R: Read>(
     reader: &mut R,
     kind: &'static str,
@@ -143,13 +145,11 @@ fn read_frame<R: Read>(
 ) -> Result<Vec<u8>, StarError> {
     let len_u64 = match cbor::read_varint_minimal(reader) {
         Ok(n) => n,
-        Err(CborError::Io(e)) => return Err(StarError::Io(e)),
-        Err(CborError::InvalidCbor(msg)) => {
-            if msg.contains("empty input") || msg.contains("truncated") {
-                return Err(StarError::UnexpectedEof);
-            }
-            return Err(StarError::InvalidVarint(msg));
+        Err(CborError::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+            return Err(StarError::UnexpectedEof);
         }
+        Err(CborError::Io(e)) => return Err(StarError::Io(e)),
+        Err(CborError::InvalidCbor(msg)) => return Err(StarError::InvalidVarint(msg)),
         Err(e) => return Err(StarError::Cbor(e)),
     };
 

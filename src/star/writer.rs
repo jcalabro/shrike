@@ -6,9 +6,11 @@ use crate::star::{CONTROL_END, CONTROL_PAIR, MAGIC, StarError, validate_meta_byt
 /// Streaming STAR archive writer.
 ///
 /// Consumes `self` in [`Writer::finish`] so writing pairs after the `0x00` EOF
-/// marker is impossible at compile time.
+/// marker is impossible at compile time. Poisons itself if any write fails so a
+/// caller cannot accidentally produce a corrupt archive after a partial write.
 pub struct Writer<W: Write> {
     inner: BufWriter<W>,
+    poisoned: bool,
 }
 
 impl<W: Write> Writer<W> {
@@ -20,19 +22,38 @@ impl<W: Write> Writer<W> {
         let mut inner = BufWriter::new(writer);
         inner.write_all(&MAGIC)?;
         write_frame(&mut inner, meta_bytes)?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            poisoned: false,
+        })
     }
 
     /// Write a single key/value pair (`0x01 | varint | key | varint | value`).
     pub fn write_pair(&mut self, key: &[u8], value: &[u8]) -> Result<(), StarError> {
-        self.inner.write_all(&[CONTROL_PAIR])?;
-        write_frame(&mut self.inner, key)?;
-        write_frame(&mut self.inner, value)?;
-        Ok(())
+        if self.poisoned {
+            return Err(StarError::Io(std::io::Error::other(
+                "STAR writer poisoned after previous write error",
+            )));
+        }
+        let res = (|| -> Result<(), StarError> {
+            self.inner.write_all(&[CONTROL_PAIR])?;
+            write_frame(&mut self.inner, key)?;
+            write_frame(&mut self.inner, value)?;
+            Ok(())
+        })();
+        if res.is_err() {
+            self.poisoned = true;
+        }
+        res
     }
 
     /// Write the `0x00` EOF terminator, flush, and return the underlying writer.
     pub fn finish(mut self) -> Result<W, StarError> {
+        if self.poisoned {
+            return Err(StarError::Io(std::io::Error::other(
+                "STAR writer poisoned after previous write error",
+            )));
+        }
         self.inner.write_all(&[CONTROL_END])?;
         self.inner.flush()?;
         self.inner

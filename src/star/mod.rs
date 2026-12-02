@@ -20,13 +20,15 @@ pub const MAGIC: [u8; 4] = [0x2a, 0x6c, 0x01, 0x00];
 pub(crate) const CONTROL_END: u8 = 0x00;
 pub(crate) const CONTROL_PAIR: u8 = 0x01;
 
-/// Validate that `meta_bytes` is canonical DRISL CBOR representing a map
-/// containing a string `"$type"` field (empty string allowed in generic STAR),
-/// and return the `"$type"` string.
+/// Validate that `meta_bytes` is canonical ATProto DRISL CBOR representing a map
+/// (no floats) containing a string `"$type"` field (empty string allowed in
+/// generic STAR), and return the `"$type"` string.
 pub(crate) fn validate_meta_bytes(meta_bytes: &[u8]) -> Result<String, StarError> {
     if meta_bytes.is_empty() {
         return Err(StarError::InvalidMeta("empty metadata frame".into()));
     }
+    crate::cbor::validate_atproto_record(meta_bytes)
+        .map_err(|e| StarError::InvalidMeta(format!("not canonical ATProto DRISL: {e}")))?;
     let val = crate::cbor::decode(meta_bytes)
         .map_err(|e| StarError::InvalidMeta(format!("not canonical DRISL: {e}")))?;
     let crate::cbor::Value::Map(entries) = val else {

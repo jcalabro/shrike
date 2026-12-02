@@ -85,11 +85,14 @@ pub fn read_varint_minimal<R: std::io::Read>(reader: &mut R) -> Result<u64, Cbor
         loop {
             match reader.read(&mut byte) {
                 Ok(0) => {
-                    return Err(CborError::InvalidCbor(if i == 0 {
-                        "empty input for varint".into()
-                    } else {
-                        "truncated varint".into()
-                    }));
+                    return Err(CborError::Io(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        if i == 0 {
+                            "empty input for varint"
+                        } else {
+                            "truncated varint"
+                        },
+                    )));
                 }
                 Ok(_) => break,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,

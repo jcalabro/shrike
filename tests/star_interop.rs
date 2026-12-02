@@ -116,9 +116,15 @@ fn star_interop_valid_fixtures() {
             assert_eq!(meta_type, expected_type, "{}", fix.comment);
             assert_eq!(pairs, expected_pairs, "{}", fix.comment);
 
-            // Round-trip writer must reproduce exact bytes.
+            // Round-trip writer using DRISL encoded directly from fixture JSON metadata.
             if chunk == 1 {
-                let mut w = Writer::new(Vec::new(), &meta_bytes).unwrap();
+                let encoded_meta = shrike::cbor::json::json_to_drisl(
+                    &fix.decoded.meta,
+                    shrike::cbor::json::Integers::Safe,
+                )
+                .unwrap();
+                assert_eq!(meta_bytes, encoded_meta, "meta mismatch on {}", fix.comment);
+                let mut w = Writer::new(Vec::new(), &encoded_meta).unwrap();
                 for p in &pairs {
                     w.write_pair(&p.key, &p.value).unwrap();
                 }
@@ -222,6 +228,109 @@ fn star_pre_allocation_bounds_reject_giant_frames_without_allocating() {
         matches!(err, StarError::FrameTooLarge { kind: "value", .. }),
         "unexpected error: {err:?}"
     );
+
+    // 4. Giant 4 GiB length with NO caps on truncated stream -> UnexpectedEof without OOM.
+    let err = Reader::open(Cursor::new(&bad_meta), ReadOptions::default())
+        .err()
+        .unwrap();
+    assert!(
+        matches!(err, StarError::UnexpectedEof),
+        "expected UnexpectedEof, got {err:?}"
+    );
+}
+
+#[test]
+fn star_rejects_floats_in_meta_on_reader_and_writer() {
+    // 1.0, -0.0, 1.5 as CBOR float64 inside {"$type": "x", "n": <float>}
+    for float_val in [1.0f64, -0.0f64, 1.5f64] {
+        let meta = encode_value(&Value::Map(vec![
+            ("$type", Value::Text("x")),
+            ("n", Value::Float(float_val)),
+        ]))
+        .unwrap();
+        assert!(matches!(
+            Writer::new(Vec::new(), &meta),
+            Err(StarError::InvalidMeta(_))
+        ));
+        let mut raw = Vec::from(MAGIC);
+        shrike::cbor::varint::encode_varint(meta.len() as u64, &mut raw);
+        raw.extend_from_slice(&meta);
+        raw.push(0x00);
+        assert!(matches!(
+            Reader::open(Cursor::new(&raw), ReadOptions::default()),
+            Err(StarError::InvalidMeta(_))
+        ));
+    }
+}
+
+#[test]
+fn star_exact_size_limits_and_writer_poisoning() {
+    let meta = encode_value(&Value::Map(vec![("$type", Value::Text("t"))])).unwrap();
+    let mut w = Writer::new(Vec::new(), &meta).unwrap();
+    w.write_pair(b"abcd", b"12345678").unwrap();
+    let raw = w.finish().unwrap();
+
+    // Exact limits succeed.
+    let exact = ReadOptions {
+        max_meta_len: Some(meta.len()),
+        max_key_len: Some(4),
+        max_value_len: Some(8),
+    };
+    read_all(Cursor::new(&raw), exact).unwrap();
+
+    // limit - 1 fails for each of meta, key, value.
+    assert!(matches!(
+        read_all(
+            Cursor::new(&raw),
+            ReadOptions {
+                max_meta_len: Some(meta.len() - 1),
+                ..exact
+            }
+        ),
+        Err(StarError::FrameTooLarge { kind: "meta", .. })
+    ));
+    assert!(matches!(
+        read_all(
+            Cursor::new(&raw),
+            ReadOptions {
+                max_key_len: Some(3),
+                ..exact
+            }
+        ),
+        Err(StarError::FrameTooLarge { kind: "key", .. })
+    ));
+    assert!(matches!(
+        read_all(
+            Cursor::new(&raw),
+            ReadOptions {
+                max_value_len: Some(7),
+                ..exact
+            }
+        ),
+        Err(StarError::FrameTooLarge { kind: "value", .. })
+    ));
+
+    // Writer poisons itself after an underlying write failure.
+    struct FailAfter {
+        budget: usize,
+    }
+    impl io::Write for FailAfter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.budget == 0 {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "boom"));
+            }
+            let n = buf.len().min(self.budget);
+            self.budget -= n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut pw = Writer::new(FailAfter { budget: 20 }, &meta).unwrap();
+    assert!(pw.write_pair(&[b'k'; 8192], &[b'v'; 8192]).is_err());
+    assert!(pw.write_pair(b"a", b"b").is_err());
+    assert!(pw.finish().is_err());
 }
 
 proptest! {
