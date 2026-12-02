@@ -386,5 +386,37 @@ mod tests {
         let s1 = alice.ecdh_diffie_hellman(bob.p256_public_key()).unwrap();
         let s2 = bob.ecdh_diffie_hellman(alice.p256_public_key()).unwrap();
         assert_eq!(*s1, *s2);
+
+        // Reject hybrid (0x06/0x07) and off-curve uncompressed point.
+        let mut hybrid = uncompressed;
+        hybrid[0] = 0x06;
+        assert!(P256VerifyingKey::from_sec1_bytes(&hybrid).is_err());
+        hybrid[0] = 0x07;
+        assert!(P256VerifyingKey::from_sec1_bytes(&hybrid).is_err());
+        let mut off_curve = uncompressed;
+        off_curve[64] ^= 0x01;
+        assert!(P256VerifyingKey::from_uncompressed_bytes(&off_curve).is_err());
+    }
+
+    /// RFC 9180 Appendix A.3.1 (DHKEM(P-256, HKDF-SHA256)) ECDH known-answer test.
+    #[test]
+    fn p256_ecdh_rfc9180_kat() {
+        let sk_e_bytes: [u8; 32] = data_encoding::HEXLOWER
+            .decode(b"4995788ef4b9d6132b249ce59a77281493eb39af373d236a1fe415cb0c2d7beb")
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let sk_r_bytes: [u8; 32] = data_encoding::HEXLOWER
+            .decode(b"f3ce7fdae57e1a310d87f1ebbde6f328be0a99cdbcadf4d6589cf29a4b8ffd05")
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let sk_e = P256SigningKey::from_bytes(&sk_e_bytes).unwrap();
+        let sk_r = P256SigningKey::from_bytes(&sk_r_bytes).unwrap();
+        let dh = sk_e.ecdh_diffie_hellman(sk_r.p256_public_key()).unwrap();
+        assert_eq!(
+            data_encoding::HEXLOWER.encode(&*dh),
+            "f8805347dc26e651ee24d63c2df188ec1cc3de0a9a15f531e3dec2bc3bab543e"
+        );
     }
 }

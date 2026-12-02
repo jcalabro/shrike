@@ -21,7 +21,6 @@ const DEFAULT_CAPACITY: usize = 1024;
 struct CacheEntry {
     identity: Arc<Identity>,
     expires_at_millis: u64,
-    generation: u64,
 }
 
 /// Abstraction over DID document resolution and cache invalidation.
@@ -29,7 +28,11 @@ struct CacheEntry {
 /// Implemented for [`Directory`] and `Arc<T>` (where `T: IdentityResolver`),
 /// allowing Space clients, verifiers, and servers to be tested cleanly with
 /// in-memory mock resolvers.
-#[async_trait]
+#[cfg_attr(
+    all(target_family = "wasm", target_os = "unknown"),
+    async_trait(?Send)
+)]
+#[cfg_attr(not(all(target_family = "wasm", target_os = "unknown")), async_trait)]
 pub trait IdentityResolver: Send + Sync {
     /// Resolve a DID to its parsed DID document [`Identity`] without blocking
     /// on bidirectional handle DNS/HTTPS verification.
@@ -39,7 +42,11 @@ pub trait IdentityResolver: Send + Sync {
     async fn purge(&self, did: &Did);
 }
 
-#[async_trait]
+#[cfg_attr(
+    all(target_family = "wasm", target_os = "unknown"),
+    async_trait(?Send)
+)]
+#[cfg_attr(not(all(target_family = "wasm", target_os = "unknown")), async_trait)]
 impl IdentityResolver for Directory {
     async fn lookup_did_doc(&self, did: &Did) -> Result<Arc<Identity>, IdentityError> {
         Directory::lookup_did_doc(self, did).await
@@ -50,7 +57,11 @@ impl IdentityResolver for Directory {
     }
 }
 
-#[async_trait]
+#[cfg_attr(
+    all(target_family = "wasm", target_os = "unknown"),
+    async_trait(?Send)
+)]
+#[cfg_attr(not(all(target_family = "wasm", target_os = "unknown")), async_trait)]
 impl<T: IdentityResolver + ?Sized> IdentityResolver for Arc<T> {
     async fn lookup_did_doc(&self, did: &Did) -> Result<Arc<Identity>, IdentityError> {
         (**self).lookup_did_doc(did).await
@@ -159,7 +170,6 @@ impl Directory {
             let cache = self.cache.lock().await;
             if let Some(entry) = cache.get(did)
                 && entry.expires_at_millis > crate::platform::unix_time_millis()
-                && entry.generation == generation
             {
                 return Ok(Arc::clone(&entry.identity));
             }
@@ -203,7 +213,6 @@ impl Directory {
             let cache = self.cache.lock().await;
             if let Some(entry) = cache.get(did)
                 && entry.expires_at_millis > now
-                && entry.generation == generation
             {
                 return Ok(Arc::clone(&entry.identity));
             }
@@ -214,7 +223,6 @@ impl Directory {
             let cache = self.doc_cache.lock().await;
             if let Some(entry) = cache.get(did)
                 && entry.expires_at_millis > now
-                && entry.generation == generation
             {
                 return Ok(Arc::clone(&entry.identity));
             }
@@ -275,7 +283,6 @@ impl Directory {
                 identity: Arc::clone(identity),
                 expires_at_millis: crate::platform::unix_time_millis()
                     .saturating_add(u64::try_from(self.ttl.as_millis()).unwrap_or(u64::MAX)),
-                generation,
             },
         );
     }
@@ -382,13 +389,22 @@ mod tests {
         assert_eq!(id1.pds_endpoint(), Some("https://pds.example.com"));
         assert!(id1.handle.is_none());
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+        // Must populate doc_cache only, leaving the verified-handle cache empty.
+        assert!(dir.cache.lock().await.is_empty());
+        assert!(dir.doc_cache.lock().await.contains_key(&d));
 
         // Second call hits doc_cache.
         let id2 = dir.lookup_did_doc(&d).await.unwrap();
         assert_eq!(id2.pds_endpoint(), Some("https://pds.example.com"));
         assert_eq!(hits.load(Ordering::SeqCst), 1);
 
-        // Purge forces re-fetch.
+        // Purging an unrelated DID must NOT evict `d`.
+        let other = did("did:plc:aaaaaaaaaaaaaaaaaaaaaaaa");
+        IdentityResolver::purge(&dir, &other).await;
+        let _id_still_cached = dir.lookup_did_doc(&d).await.unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Purging `d` forces re-fetch.
         IdentityResolver::purge(&dir, &d).await;
         let _id3 = dir.lookup_did_doc(&d).await.unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 2);

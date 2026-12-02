@@ -58,10 +58,10 @@ impl Identity {
         self.keys.get("#atproto").map(|k| k.as_ref())
     }
 
-    /// Get the P-256 KEM public key from `#atproto_kem`, rejecting non-P-256 keys.
+    /// Get the P-256 KEM public key from `#atproto_kem`, rejecting missing or non-P-256 keys.
     pub fn kem_key(&self) -> Result<P256VerifyingKey, IdentityError> {
         let key = self.keys.get("#atproto_kem").ok_or_else(|| {
-            IdentityError::NotFound(format!("missing #atproto_kem key for {}", self.did))
+            IdentityError::InvalidDocument(format!("missing #atproto_kem key for {}", self.did))
         })?;
         if key.jwt_alg() != "ES256" {
             return Err(IdentityError::InvalidDocument(format!(
@@ -97,20 +97,23 @@ impl Identity {
             .next();
 
         // Extract verification keys, normalizing the method id to a canonical
-        // relative fragment ("#atproto"). DID documents may use either the
-        // relative form ("#atproto") or the fully-qualified form
-        // ("did:plc:xxx#atproto"). Enforce controller matching (`None` or
-        // `Some(doc.id)`) and first-match precedence per fragment.
+        // relative fragment ("#atproto"). Enforce controller matching and
+        // strict first-match precedence per fragment (if the first matching
+        // entry for a fragment is invalid or has an unknown type, later
+        // duplicates do not override it).
         let mut keys: HashMap<String, Box<dyn VerifyingKey>> = HashMap::new();
+        let mut seen_key_fragments = std::collections::HashSet::new();
         for vm in &doc.verification_method {
-            if let Some(ref controller) = vm.controller
-                && controller != &doc.id
-            {
+            if !controller_matches(vm.controller.as_ref(), &doc.id) {
                 continue;
             }
-            if let Some(fragment) = normalize_fragment(&vm.id, &doc.id)
-                && !keys.contains_key(&fragment)
-                && let Some(ref multibase) = vm.public_key_multibase
+            let Some(fragment) = normalize_fragment(&vm.id, &doc.id) else {
+                continue;
+            };
+            if !seen_key_fragments.insert(fragment.clone()) {
+                continue;
+            }
+            if let Some(ref multibase) = vm.public_key_multibase
                 && let Ok(key) = decode_verification_method_key(&vm.r#type, multibase)
             {
                 keys.insert(fragment, key);
@@ -178,36 +181,52 @@ pub struct DidDocument {
     pub service: Vec<Service>,
 }
 
+/// Check whether a verification method's optional `controller` authorizes `doc_id`.
+///
+/// Accepts absent/`null`, a single matching string, or an array of strings
+/// containing `doc_id` (per W3C DID Core). Any other shape returns `false`
+/// without failing deserialization of the rest of the DID document.
+fn controller_matches(controller: Option<&serde_json::Value>, doc_id: &str) -> bool {
+    match controller {
+        None | Some(serde_json::Value::Null) => true,
+        Some(serde_json::Value::String(s)) => s == doc_id,
+        Some(serde_json::Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some(doc_id)),
+        _ => false,
+    }
+}
+
 /// Decode a verification method's `publicKeyMultibase` according to its `type`.
 ///
 /// Supports `Multikey` (multicodec-prefixed), legacy
 /// `EcdsaSecp256r1VerificationKey2019` (bare 33B compressed or 65B uncompressed
 /// SEC1 P-256), and legacy `EcdsaSecp256k1VerificationKey2019` (bare 33B/65B
-/// SEC1 K-256).
+/// SEC1 K-256). Unknown verification method types are rejected.
 fn decode_verification_method_key(
     vm_type: &str,
     multibase: &str,
 ) -> Result<Box<dyn VerifyingKey>, crate::crypto::CryptoError> {
+    let decode_raw_z = |mb: &str| -> Result<Vec<u8>, crate::crypto::CryptoError> {
+        let rest = mb.strip_prefix('z').ok_or_else(|| {
+            crate::crypto::CryptoError::InvalidKey("multibase key must start with 'z'".into())
+        })?;
+        bs58::decode(rest)
+            .into_vec()
+            .map_err(|e| crate::crypto::CryptoError::InvalidKey(format!("base58 decode: {e}")))
+    };
+
     match vm_type {
+        "Multikey" => parse_multibase_key(multibase),
         "EcdsaSecp256r1VerificationKey2019" => {
-            let rest = multibase.strip_prefix('z').ok_or_else(|| {
-                crate::crypto::CryptoError::InvalidKey("multibase key must start with 'z'".into())
-            })?;
-            let raw = bs58::decode(rest).into_vec().map_err(|e| {
-                crate::crypto::CryptoError::InvalidKey(format!("base58 decode: {e}"))
-            })?;
+            let raw = decode_raw_z(multibase)?;
             Ok(Box::new(P256VerifyingKey::from_sec1_bytes(&raw)?))
         }
         "EcdsaSecp256k1VerificationKey2019" => {
-            let rest = multibase.strip_prefix('z').ok_or_else(|| {
-                crate::crypto::CryptoError::InvalidKey("multibase key must start with 'z'".into())
-            })?;
-            let raw = bs58::decode(rest).into_vec().map_err(|e| {
-                crate::crypto::CryptoError::InvalidKey(format!("base58 decode: {e}"))
-            })?;
+            let raw = decode_raw_z(multibase)?;
             Ok(Box::new(K256VerifyingKey::from_sec1_bytes(&raw)?))
         }
-        _ => parse_multibase_key(multibase),
+        other => Err(crate::crypto::CryptoError::InvalidKey(format!(
+            "unsupported verificationMethod type: {other}"
+        ))),
     }
 }
 
@@ -218,7 +237,7 @@ pub struct VerificationMethod {
     pub id: String,
     pub r#type: String,
     #[serde(default)]
-    pub controller: Option<String>,
+    pub controller: Option<serde_json::Value>,
     #[serde(default)]
     pub public_key_multibase: Option<String>,
 }
@@ -816,5 +835,65 @@ mod tests {
             id.signing_key().unwrap().did_key(),
             "did:key:zQ3shXjHeiBuRCKmM36cuYnm7YEMzhGnCmCyW92sRJ9pribSF"
         );
+    }
+
+    #[test]
+    fn controller_array_and_bad_first_key_shadowing() {
+        use crate::crypto::{P256SigningKey, SigningKey};
+
+        let sk = P256SigningKey::generate();
+        let mb = sk.public_key().multibase();
+        let did = "did:plc:z72i7hdynmk6r22z27h6tvur";
+
+        let json = format!(
+            r##"{{
+                "id": "{did}",
+                "verificationMethod": [
+                    {{
+                        "id": "#atproto",
+                        "type": "Multikey",
+                        "controller": ["did:plc:other0000000000000000000"],
+                        "publicKeyMultibase": "{mb}"
+                    }},
+                    {{
+                        "id": "#atproto_kem",
+                        "type": "Multikey",
+                        "controller": ["did:plc:other0000000000000000000", "{did}"],
+                        "publicKeyMultibase": "{mb}"
+                    }}
+                ]
+            }}"##
+        );
+        let doc: DidDocument = serde_json::from_str(&json).unwrap();
+        let id = Identity::from_document(doc).unwrap();
+        assert!(id.signing_key().is_none());
+        assert_eq!(&id.kem_key().unwrap(), sk.p256_public_key());
+
+        let json_shadow = format!(
+            r##"{{
+                "id": "{did}",
+                "verificationMethod": [
+                    {{
+                        "id": "#atproto",
+                        "type": "UnknownKeyType2099",
+                        "controller": "{did}",
+                        "publicKeyMultibase": "{mb}"
+                    }},
+                    {{
+                        "id": "#atproto",
+                        "type": "Multikey",
+                        "controller": "{did}",
+                        "publicKeyMultibase": "{mb}"
+                    }}
+                ]
+            }}"##
+        );
+        let doc: DidDocument = serde_json::from_str(&json_shadow).unwrap();
+        let id = Identity::from_document(doc).unwrap();
+        assert!(id.signing_key().is_none());
+        assert!(matches!(
+            id.kem_key(),
+            Err(IdentityError::InvalidDocument(_))
+        ));
     }
 }

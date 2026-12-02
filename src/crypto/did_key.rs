@@ -279,5 +279,16 @@ mod tests {
         assert_eq!(mb_p.to_bytes(), p.public_key().to_bytes());
         let mb_k = parse_multibase_key(&k.public_key().multibase()).unwrap();
         assert_eq!(mb_k.to_bytes(), k.public_key().to_bytes());
+
+        // Error cases for parse_p256_did_key and K-256 65-byte uncompressed SEC1.
+        assert!(parse_p256_did_key("did:key:z!!!").is_err());
+        assert!(parse_p256_did_key("did:key:z1111").is_err());
+        let k_sk = k256::ecdsa::SigningKey::from_bytes(&k.to_bytes().into()).unwrap();
+        let k_uncomp = k_sk.verifying_key().to_encoded_point(false);
+        let k_parsed = K256VerifyingKey::from_sec1_bytes(k_uncomp.as_bytes()).unwrap();
+        assert_eq!(k_parsed.to_bytes(), k.public_key().to_bytes());
+        let mut k_hybrid = k_uncomp.as_bytes().to_vec();
+        k_hybrid[0] = 0x06;
+        assert!(K256VerifyingKey::from_sec1_bytes(&k_hybrid).is_err());
     }
 }
