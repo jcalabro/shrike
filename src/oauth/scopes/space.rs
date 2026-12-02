@@ -62,7 +62,9 @@ impl SpaceAuthority {
         match value {
             "self" => Some(SpaceAuthority::Self_),
             "*" => Some(SpaceAuthority::Any),
-            did if syntax::is_did(did) => Some(SpaceAuthority::Did(did.to_string())),
+            did if crate::syntax::Did::validate(did).is_ok() => {
+                Some(SpaceAuthority::Did(did.to_string()))
+            }
             _ => None,
         }
     }
@@ -232,32 +234,36 @@ impl SpacePermission {
     }
 
     /// Materializes a space type's declared collections into a bare
-    /// `space:<type>` grant. If collections are already set or `collections` is
-    /// empty, returns a clone unchanged.
+    /// `space:<type>` grant. Returns `None` if any collection is neither an
+    /// NSID nor `*`. If collections are already set or `collections` is empty,
+    /// returns `Some(self.clone())`.
     pub fn with_default_collections<S: Into<String>>(
         &self,
         collections: impl IntoIterator<Item = S>,
-    ) -> Self {
+    ) -> Option<Self> {
         if self.has_collections() {
-            return self.clone();
+            return Some(self.clone());
         }
         let cols: Vec<String> = collections.into_iter().map(Into::into).collect();
         if cols.is_empty() {
-            return self.clone();
+            return Some(self.clone());
+        }
+        if !cols.iter().all(|c| syntax::is_nsid_or_wildcard(c)) {
+            return None;
         }
         let mut next = self.clone();
         next.collection = Some(normalize_collections(cols));
-        next
+        Some(next)
     }
 
     /// Resolves an `authority` of `"self"` to the granting user's DID.
     /// If `authority` is not `"self"`, returns a clone unchanged.
-    pub fn with_resolved_authority(&self, user_did: &str) -> Self {
+    pub fn with_resolved_authority(&self, user_did: &crate::syntax::Did) -> Self {
         if self.authority != SpaceAuthority::Self_ {
             return self.clone();
         }
         let mut next = self.clone();
-        next.authority = SpaceAuthority::Did(user_did.to_string());
+        next.authority = SpaceAuthority::Did(user_did.as_str().to_string());
         next
     }
 
@@ -267,8 +273,7 @@ impl SpacePermission {
         }
         match &self.authority {
             SpaceAuthority::Any => {}
-            // An unresolved `self` authority matches nothing, since target authority
-            // is always a concrete DID (and never `"self"`).
+            // An unresolved `self` authority never matches a concrete DID target.
             SpaceAuthority::Self_ => {
                 if authority != "self" {
                     return false;
@@ -571,6 +576,7 @@ mod tests {
             "space:invalid",
             "space?type=com.atmoboards.forum",
             "space:*?authority=not-a-did",
+            "space:*?authority=did:web3:example",
             "space:com.atmoboards.forum?action=bogus",
             "space:com.atmoboards.forum?manage=bogus",
             "space:com.atmoboards.forum?collection=not_an_nsid",
@@ -640,15 +646,20 @@ mod tests {
         // unresolved self authority matches nothing
         let self_grant = parse("space:com.atmoboards.forum").unwrap();
         assert!(!self_grant.matches_read(FORUM_AUTH, FORUM_TYPE, FORUM_SKEY));
-        let resolved = self_grant.with_resolved_authority(FORUM_AUTH);
+        let forum_did: crate::syntax::Did = FORUM_AUTH.parse().unwrap();
+        let resolved = self_grant.with_resolved_authority(&forum_did);
         assert!(resolved.matches_read(FORUM_AUTH, FORUM_TYPE, FORUM_SKEY));
         assert!(!resolved.matches_read("did:plc:other", FORUM_TYPE, FORUM_SKEY));
 
         // with_default_collections
-        let materialized = resolved.with_default_collections([THREAD]);
+        let materialized = resolved.with_default_collections([THREAD]).unwrap();
         assert!(materialized.matches_write(FORUM_AUTH, FORUM_TYPE, FORUM_SKEY, THREAD, Create));
+        // Rejects invalid collection names
+        assert!(resolved.with_default_collections(["not_an_nsid"]).is_none());
         // Does not overwrite existing collections
-        let unchanged = materialized.with_default_collections(["com.atmoboards.reply"]);
+        let unchanged = materialized
+            .with_default_collections(["com.atmoboards.reply"])
+            .unwrap();
         assert_eq!(unchanged.collection(), Some(&[THREAD.to_string()][..]));
 
         // manage

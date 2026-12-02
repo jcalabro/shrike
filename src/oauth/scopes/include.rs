@@ -98,7 +98,7 @@ impl IncludeScope {
     /// The permissions this scope grants, given the resolved permission set
     /// for [`nsid`](Self::nsid).
     ///
-    /// Only `repo` and `rpc` permissions within the set's namespace are
+    /// Only `repo`, `rpc`, and `space` permissions within the set's namespace are
     /// granted. Permissions that are invalid, for other resources, or outside
     /// the namespace are skipped, as are `rpc` permissions naming a specific
     /// `aud` (they may only use `*` or `inheritAud`).

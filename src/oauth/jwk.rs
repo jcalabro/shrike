@@ -5,7 +5,7 @@ use crate::crypto::{K256VerifyingKey, P256VerifyingKey, VerifyingKey};
 use crate::oauth::OAuthError;
 use crate::oauth::pkce::{base64url_decode, base64url_encode};
 
-/// A public P-256 key used in a confidential client's JWKS.
+/// A public EC key (`P-256` or `secp256k1`) used in a confidential client's JWKS.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EcPublicJwk {
     pub kty: String,
@@ -110,6 +110,9 @@ impl JwkSet {
     /// - When `kid` is `None`, succeeds only if the JWKS contains exactly one key.
     pub fn select_key(&self, kid: Option<&str>) -> Result<Box<dyn VerifyingKey>, OAuthError> {
         let jwk = match kid {
+            Some("") => {
+                return Err(OAuthError::Crypto("JWK kid must not be empty".to_string()));
+            }
             Some(k) => {
                 let mut matches = self.keys.iter().filter(|j| j.key_id == k);
                 let first = matches
@@ -291,7 +294,50 @@ mod tests {
         );
         // Omitted kid on multi-key set fails; succeeds on 1-key set.
         assert!(set.select_key(None).is_err());
+        assert!(set.select_key(Some("")).is_err());
         assert!(set.select_key(Some("missing")).is_err());
+
+        // Duplicate kid and empty set are rejected.
+        let dup_set = JwkSet {
+            keys: vec![p256_jwk.clone(), p256_jwk.clone()],
+        };
+        assert!(dup_set.select_key(Some("p256-1")).is_err());
+        assert!(JwkSet::default().select_key(None).is_err());
+
+        // Unknown kty, unknown crv, wrong coordinate length, and off-curve point rejected.
+        assert!(
+            EcPublicJwk {
+                kty: "RSA".into(),
+                ..p256_jwk.clone()
+            }
+            .to_verifying_key()
+            .is_err()
+        );
+        assert!(
+            EcPublicJwk {
+                crv: "P-384".into(),
+                ..p256_jwk.clone()
+            }
+            .to_verifying_key()
+            .is_err()
+        );
+        assert!(
+            EcPublicJwk {
+                x: base64url_encode(&[0u8; 16]),
+                ..p256_jwk.clone()
+            }
+            .to_verifying_key()
+            .is_err()
+        );
+        assert!(
+            EcPublicJwk {
+                x: base64url_encode(&[0u8; 32]),
+                y: base64url_encode(&[0u8; 32]),
+                ..p256_jwk.clone()
+            }
+            .to_verifying_key()
+            .is_err()
+        );
 
         let single = JwkSet {
             keys: vec![p256_jwk],
