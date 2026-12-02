@@ -94,6 +94,7 @@ crypto = ["dep:p256", "dep:k256", "dep:bs58", "dep:rand_core", "dep:zeroize", "d
 # it is left out of `wasm`.
 secp256k1 = ["crypto", "dep:secp256k1", "dep:sha2-010"]
 car = ["cbor"]
+star = ["cbor"]
 mst = ["cbor"]
 lexicon = ["syntax", "cbor", "dep:unicode-segmentation"]
 xrpc = ["syntax", "dep:reqwest", "dep:tokio", "dep:gloo-timers", "dep:futures"]
@@ -131,7 +132,7 @@ jetstream = ["dep:twox-hash", "dep:zstd", "dep:ruzstd", "dep:bytes", "dep:jiff",
 
 # Everything
 full = [
-    "syntax", "cbor", "crypto", "secp256k1", "mst", "repo", "car",
+    "syntax", "cbor", "crypto", "secp256k1", "mst", "repo", "car", "star",
     "lexicon", "lexicon-resolver", "xrpc", "xrpc-server", "service-auth", "identity", "streaming",
     "sync", "backfill", "labeling", "oauth", "api", "jetstream",
 ]
@@ -139,7 +140,7 @@ full = [
 # Browser-safe client functionality. Server, sync, and backfill features are
 # intentionally excluded because they require native sockets or threads.
 wasm = [
-    "syntax", "cbor", "crypto", "mst", "repo", "car", "lexicon",
+    "syntax", "cbor", "crypto", "mst", "repo", "car", "star", "lexicon",
     "service-auth", "xrpc", "identity", "streaming", "labeling", "oauth", "api", "jetstream",
 ]
 
@@ -349,6 +350,10 @@ required-features = ["jetstream"]
 [[test]]
 name = "backfill_integration"
 required-features = ["backfill"]
+
+[[test]]
+name = "star_interop"
+required-features = ["star"]
 
 [[bench]]
 name = "cbor_benchmarks"

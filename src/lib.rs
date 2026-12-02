@@ -35,6 +35,7 @@
 //! | `mst` | Merkle Search Tree for record storage |
 //! | `repo` | In-memory AT Protocol repository with signed commits and record proofs |
 //! | `car` | Content Addressable aRchive (CAR v1) reading and writing |
+//! | `star` | Streaming Archive (STAR, `application/vnd.dasl.star`) reading and writing |
 //! | `lexicon` | Lexicon schema loading and record validation |
 //! | `lexicon-resolver` | Network Lexicon resolution (DNS → DID → verified record); native only |
 //! | `xrpc` | XRPC HTTP/2 client with retry, rate limiting, and auth |
@@ -97,6 +98,9 @@ pub mod repo;
 
 #[cfg(feature = "car")]
 pub mod car;
+
+#[cfg(feature = "star")]
+pub mod star;
 
 #[cfg(feature = "lexicon")]
 pub mod lexicon;
