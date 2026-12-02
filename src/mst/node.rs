@@ -112,94 +112,157 @@ fn put_cid_or_null(buf: &mut Vec<u8>, cid: Option<&Cid>) {
     }
 }
 
-/// Decode a `NodeData` from DAG-CBOR bytes.
+/// Decode a `NodeData` from DAG-CBOR bytes directly without intermediate `Value` allocations.
 #[inline]
 pub fn decode_node_data(data: &[u8]) -> Result<NodeData, MstError> {
-    use crate::cbor::Value;
-
-    let val = crate::cbor::decode(data).map_err(cbor_err)?;
-    let map = match val {
-        Value::Map(m) => m,
-        _ => return Err(MstError::InvalidNode("expected map".into())),
-    };
+    let mut dec = crate::cbor::Decoder::new(data);
+    let head = dec.read_byte().map_err(cbor_err)?;
+    if head >> 5 != 5 {
+        return Err(MstError::InvalidNode("expected map".into()));
+    }
+    let map_len = dec
+        .collection_len(head & 0x1f, "map length exceeds maximum")
+        .map_err(cbor_err)?;
 
     let mut nd = NodeData {
         left: None,
         entries: Vec::new(),
     };
+    let mut prev_key: &[u8] = &[];
 
-    for (key, value) in map {
+    for _ in 0..map_len {
+        let key = dec.read_map_key_utf8(&mut prev_key).map_err(cbor_err)?;
         match key {
-            "e" => {
-                let arr = match value {
-                    Value::Array(a) => a,
-                    _ => return Err(MstError::InvalidNode("expected array for 'e'".into())),
-                };
-                if arr.len() > MAX_ENTRIES_PER_NODE {
+            b"e" => {
+                let arr_head = dec.read_byte().map_err(cbor_err)?;
+                if arr_head >> 5 != 4 {
+                    return Err(MstError::InvalidNode("expected array for 'e'".into()));
+                }
+                let arr_len = dec
+                    .collection_len(arr_head & 0x1f, "array length exceeds maximum")
+                    .map_err(cbor_err)?;
+                if arr_len > MAX_ENTRIES_PER_NODE {
                     return Err(MstError::InvalidNode(format!(
-                        "node has {} entries, exceeds maximum of {MAX_ENTRIES_PER_NODE}",
-                        arr.len()
+                        "node has {arr_len} entries, exceeds maximum of {MAX_ENTRIES_PER_NODE}",
                     )));
                 }
-                nd.entries = Vec::with_capacity(arr.len());
-                for item in arr {
-                    nd.entries.push(decode_entry_data(item)?);
+                nd.entries = Vec::with_capacity(arr_len);
+                for _ in 0..arr_len {
+                    nd.entries.push(decode_entry_data(&mut dec)?);
                 }
             }
-            "l" => match value {
-                Value::Null => {}
-                Value::Cid(c) => nd.left = Some(c),
-                _ => return Err(MstError::InvalidNode("expected CID or null for 'l'".into())),
-            },
-            _ => return Err(MstError::InvalidNode(format!("unexpected key {key:?}"))),
+            b"l" => {
+                nd.left = decode_optional_cid(&mut dec, "expected CID or null for 'l'")?;
+            }
+            _ => {
+                return Err(MstError::InvalidNode(format!(
+                    "unexpected key {:?}",
+                    String::from_utf8_lossy(key)
+                )));
+            }
         }
+    }
+
+    if !dec.is_empty() {
+        return Err(cbor_err(CborError::InvalidCbor(
+            "trailing data after value".into(),
+        )));
     }
 
     Ok(nd)
 }
 
-fn decode_entry_data(val: crate::cbor::Value<'_>) -> Result<EntryData, MstError> {
-    use crate::cbor::Value;
+#[inline]
+fn decode_cid_tag(dec: &mut crate::cbor::Decoder<'_>, err_msg: &str) -> Result<Cid, MstError> {
+    let head = dec.read_byte().map_err(cbor_err)?;
+    if head >> 5 != 6 {
+        return Err(MstError::InvalidNode(err_msg.into()));
+    }
+    let tag = dec.read_argument(head & 0x1f).map_err(cbor_err)?;
+    if tag != 42 {
+        return Err(cbor_err(CborError::InvalidCbor(format!(
+            "unsupported CBOR tag: {tag} (only tag 42 is allowed)"
+        ))));
+    }
+    dec.read_tag42_body().map_err(cbor_err)
+}
 
-    let map = match val {
-        Value::Map(m) => m,
-        _ => return Err(MstError::InvalidNode("expected map for entry".into())),
-    };
+#[inline]
+fn decode_optional_cid(
+    dec: &mut crate::cbor::Decoder<'_>,
+    err_msg: &str,
+) -> Result<Option<Cid>, MstError> {
+    let head = dec.read_byte().map_err(cbor_err)?;
+    if head == 0xf6 {
+        return Ok(None);
+    }
+    if head >> 5 != 6 {
+        return Err(MstError::InvalidNode(err_msg.into()));
+    }
+    let tag = dec.read_argument(head & 0x1f).map_err(cbor_err)?;
+    if tag != 42 {
+        return Err(cbor_err(CborError::InvalidCbor(format!(
+            "unsupported CBOR tag: {tag} (only tag 42 is allowed)"
+        ))));
+    }
+    dec.read_tag42_body().map(Some).map_err(cbor_err)
+}
+
+#[inline]
+fn decode_entry_data(dec: &mut crate::cbor::Decoder<'_>) -> Result<EntryData, MstError> {
+    let head = dec.read_byte().map_err(cbor_err)?;
+    if head >> 5 != 5 {
+        return Err(MstError::InvalidNode("expected map for entry".into()));
+    }
+    let map_len = dec
+        .collection_len(head & 0x1f, "map length exceeds maximum")
+        .map_err(cbor_err)?;
 
     let mut prefix_len: Option<usize> = None;
     let mut key_suffix: Option<Vec<u8>> = None;
     let mut value: Option<Cid> = None;
     let mut right: Option<Cid> = None;
+    let mut prev_key: &[u8] = &[];
 
-    for (key, v) in map {
+    for _ in 0..map_len {
+        let key = dec.read_map_key_utf8(&mut prev_key).map_err(cbor_err)?;
         match key {
-            "k" => match v {
-                Value::Bytes(b) => key_suffix = Some(b.to_vec()),
-                _ => return Err(MstError::InvalidNode("expected bytes for 'k'".into())),
-            },
-            "p" => match v {
-                Value::Unsigned(n) => {
-                    if n > MAX_KEY_LEN {
-                        return Err(MstError::InvalidNode(format!(
-                            "entry prefix length {n} exceeds max key length {MAX_KEY_LEN}"
-                        )));
-                    }
-                    prefix_len = Some(n as usize);
+            b"k" => {
+                let b_head = dec.read_byte().map_err(cbor_err)?;
+                if b_head >> 5 != 2 {
+                    return Err(MstError::InvalidNode("expected bytes for 'k'".into()));
                 }
-                _ => return Err(MstError::InvalidNode("expected uint for 'p'".into())),
-            },
-            "t" => match v {
-                Value::Null => {}
-                Value::Cid(c) => right = Some(c),
-                _ => return Err(MstError::InvalidNode("expected CID or null for 't'".into())),
-            },
-            "v" => match v {
-                Value::Cid(c) => value = Some(c),
-                _ => return Err(MstError::InvalidNode("expected CID for 'v'".into())),
-            },
+                let bytes = dec.read_string(b_head & 0x1f).map_err(cbor_err)?;
+                key_suffix = Some(bytes.to_vec());
+            }
+            b"p" => {
+                let u_head = dec.read_byte().map_err(cbor_err)?;
+                if u_head >> 5 != 0 {
+                    return Err(MstError::InvalidNode("expected uint for 'p'".into()));
+                }
+                let n = dec.read_argument(u_head & 0x1f).map_err(cbor_err)?;
+                if n > i64::MAX as u64 {
+                    return Err(cbor_err(CborError::InvalidCbor(
+                        "unsigned integer exceeds i64 range".into(),
+                    )));
+                }
+                if n > MAX_KEY_LEN {
+                    return Err(MstError::InvalidNode(format!(
+                        "entry prefix length {n} exceeds max key length {MAX_KEY_LEN}"
+                    )));
+                }
+                prefix_len = Some(n as usize);
+            }
+            b"t" => {
+                right = decode_optional_cid(dec, "expected CID or null for 't'")?;
+            }
+            b"v" => {
+                value = Some(decode_cid_tag(dec, "expected CID for 'v'")?);
+            }
             _ => {
                 return Err(MstError::InvalidNode(format!(
-                    "unexpected entry key {key:?}"
+                    "unexpected entry key {:?}",
+                    String::from_utf8_lossy(key)
                 )));
             }
         }
@@ -423,5 +486,54 @@ pub(crate) mod tests {
         }
         let result = decode_node_data(&buf);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn decode_streaming_rejects_trailing_bytes_and_malformed_fields() {
+        let cid = Cid::compute(Codec::Drisl, b"test");
+        let valid = encode_node_data(&NodeData {
+            left: Some(cid),
+            entries: vec![EntryData {
+                prefix_len: 0,
+                key_suffix: b"app.bsky.feed.post/abc".to_vec(),
+                value: cid,
+                right: None,
+            }],
+        })
+        .unwrap();
+
+        // Trailing bytes rejected
+        let mut trailing = valid.clone();
+        trailing.push(0x00);
+        assert!(decode_node_data(&trailing).is_err());
+
+        // Non-map top-level rejected
+        assert!(decode_node_data(&[0x80]).is_err());
+
+        // Unsorted keys ("l" before "e") rejected
+        let mut unsorted = Vec::new();
+        {
+            let mut enc = crate::cbor::Encoder::new(&mut unsorted);
+            enc.encode_map_header(2).unwrap();
+            enc.encode_text("l").unwrap();
+            enc.encode_null().unwrap();
+            enc.encode_text("e").unwrap();
+            enc.encode_array_header(0).unwrap();
+        }
+        assert!(decode_node_data(&unsorted).is_err());
+
+        // Unsupported CBOR tag (tag 12 instead of tag 42) rejected
+        let mut bad_tag = Vec::new();
+        {
+            let mut enc = crate::cbor::Encoder::new(&mut bad_tag);
+            enc.encode_map_header(2).unwrap();
+            enc.encode_text("e").unwrap();
+            enc.encode_array_header(0).unwrap();
+            enc.encode_text("l").unwrap();
+            // major 6, additional 12 = 0xcc, followed by empty bytes 0x40
+            bad_tag.push(0xcc);
+            bad_tag.push(0x40);
+        }
+        assert!(decode_node_data(&bad_tag).is_err());
     }
 }

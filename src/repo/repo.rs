@@ -70,7 +70,48 @@ impl Repo<MemRepoStore> {
     /// Load a repository from a CAR file into memory. See
     /// [`import_car`](Self::import_car).
     pub fn load_car(car: &[u8]) -> Result<Self, RepoError> {
-        Self::import_car(MemRepoStore::new(), car)
+        let reader = SliceReader::new(car)?;
+        let root = match reader.roots() {
+            [root] => *root,
+            roots => return Err(RepoError::RootCount(roots.len())),
+        };
+        // Blocks stay borrowed from `car` until the reachable ones are copied
+        // once directly into the MemRepoStore's CidMap (avoiding the
+        // intermediate BTreeMap + double Vec<u8> clone in generic `import_car`).
+        let mut blocks = CidMap::default();
+        for block in reader {
+            let block = block?;
+            if Cid::compute(block.cid.codec(), block.data) != block.cid {
+                return Err(RepoError::CidMismatch(block.cid));
+            }
+            blocks.entry(block.cid).or_insert(block.data);
+        }
+
+        if root.codec() != Codec::Drisl {
+            return Err(RepoError::Commit(format!("commit {root} is not DRISL")));
+        }
+        let commit_bytes = blocks
+            .remove(&root)
+            .ok_or(RepoError::MissingBlock(root))?
+            .to_vec();
+        let commit = Commit::from_cbor(&commit_bytes)?;
+        let mut store_blocks = reachable_block_map(&blocks, commit.data)?;
+        drop(blocks);
+        store_blocks.insert(root, commit_bytes);
+
+        let clock =
+            TidClock::new(commit.rev.clock_id()).map_err(|e| RepoError::Commit(e.to_string()))?;
+        clock.observe(commit.rev);
+        Ok(Repo {
+            did: commit.did.clone(),
+            clock,
+            store: MemRepoStore::from_parts(store_blocks, root),
+            tree: DetachedTree::load(commit.data),
+            records: HashMap::new(),
+            staged: BTreeMap::new(),
+            unsaved: Unsaved::default(),
+            head: Some(Head { cid: root, commit }),
+        })
     }
 }
 
@@ -566,6 +607,56 @@ impl<S: RepoStore> Repo<S> {
 
         Ok(results)
     }
+}
+
+/// Every block reachable from the MST at `root`, inserted once into a `CidMap`,
+/// failing if any is missing. Avoids the intermediate `Vec`, `HashSet`, and
+/// `BTreeMap` allocations used by ordered `reachable_blocks`.
+fn reachable_block_map(blocks: &CidMap<&[u8]>, root: Cid) -> Result<CidMap<Vec<u8>>, RepoError> {
+    struct MapRecorder<'a> {
+        src: &'a CidMap<&'a [u8]>,
+        out: RefCell<CidMap<Vec<u8>>>,
+    }
+    impl BlockSource for MapRecorder<'_> {
+        fn read_block(&self, cid: &Cid) -> Result<Option<Cow<'_, [u8]>>, MstError> {
+            let Some(&data) = self.src.get(cid) else {
+                return Ok(None);
+            };
+            self.out
+                .borrow_mut()
+                .entry(*cid)
+                .or_insert_with(|| data.to_vec());
+            Ok(Some(Cow::Borrowed(data)))
+        }
+    }
+
+    let recorder = MapRecorder {
+        src: blocks,
+        out: RefCell::new(CidMap::with_capacity_and_hasher(
+            blocks.len().saturating_add(1),
+            FastHashState::default(),
+        )),
+    };
+    let mut leaf_err = None;
+    DetachedTree::load(root)
+        .walk(&recorder, |_, cid| {
+            let mut out = recorder.out.borrow_mut();
+            if out.contains_key(&cid) {
+                return Ok(());
+            }
+            match blocks.get(&cid) {
+                Some(&data) => {
+                    out.insert(cid, data.to_vec());
+                }
+                None => {
+                    leaf_err = Some(RepoError::MissingBlock(cid));
+                    return Err(MstError::BlockNotFound(cid.to_string()));
+                }
+            }
+            Ok(())
+        })
+        .map_err(|e| leaf_err.take().unwrap_or_else(|| e.into()))?;
+    Ok(recorder.out.into_inner())
 }
 
 /// Every block reachable from the MST at `root`, in key order, failing if
@@ -1353,5 +1444,37 @@ mod tests {
             repo.records_proof(&paths).unwrap(),
             record_proofs_car(&StoreSource(&repo.store), &head, &paths).unwrap()
         );
+    }
+
+    #[test]
+    fn load_car_fast_path_matches_import_car_including_duplicate_records_and_garbage() {
+        let key = P256SigningKey::generate();
+        let mut repo = Repo::new(did(), TidClock::new(0).unwrap());
+        // Include duplicate record payloads (same CID referenced by two keys).
+        let mut writes: Vec<WriteOp> = (0..40).map(|i| create(i, (i % 15) as u16)).collect();
+        writes.push(create(40, 0));
+        repo.apply_writes(&writes, &key).unwrap();
+        let base_car = repo.export_car().unwrap();
+
+        // Append an unreachable garbage block to ensure both paths drop it.
+        let mut blocks = read_all(base_car.as_slice()).unwrap().1;
+        let garbage = b"\xa1\x61x\x01".to_vec();
+        blocks.push(Block {
+            cid: Cid::compute(Codec::Drisl, &garbage),
+            data: garbage,
+        });
+        let car_with_garbage = crate::car::write_all(&[repo.head_cid().unwrap()], &blocks).unwrap();
+
+        let fast = Repo::load_car(&car_with_garbage).unwrap();
+        let generic = Repo::import_car(MemRepoStore::new(), &car_with_garbage).unwrap();
+
+        assert_eq!(fast.did(), generic.did());
+        assert_eq!(fast.head_cid(), generic.head_cid());
+        assert_eq!(
+            fast.head().map(|c| (&c.did, c.rev, c.data)),
+            generic.head().map(|c| (&c.did, c.rev, c.data))
+        );
+        assert_eq!(fast.store().len(), generic.store().len());
+        assert_eq!(fast.export_car().unwrap(), generic.export_car().unwrap());
     }
 }

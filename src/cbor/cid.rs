@@ -41,13 +41,23 @@ pub enum Codec {
 }
 
 /// Stack-allocated CIDv1 (SHA-256 only). No heap allocation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, Eq, PartialOrd, Ord)]
 pub struct Cid {
     codec: Codec,
     hash: [u8; 32],
 }
 
+impl PartialEq for Cid {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        // Check hash first: nearly all repository CIDs share `Codec::Drisl`,
+        // so comparing the 32-byte digest first rejects mismatches immediately.
+        self.hash == other.hash && self.codec == other.codec
+    }
+}
+
 impl Hash for Cid {
+    #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
         // The digest is uniformly distributed, so eight bytes of it tell CIDs
         // apart as well as all 32 do, at a quarter of the hashing. The codec

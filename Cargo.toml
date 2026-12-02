@@ -62,7 +62,7 @@ p256 = { version = "0.13", features = ["ecdsa", "ecdh"] }
 k256 = { version = "0.13", features = ["ecdsa"] }
 bs58 = "0.5"
 rand_core = { version = "0.6", features = ["getrandom"] }
-reqwest = { version = "0.12", features = ["json", "stream"] }
+reqwest = { version = "0.12", features = ["json", "stream", "http2"] }
 tokio = "1"
 tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
 futures = "0.3"
@@ -371,6 +371,10 @@ required-features = ["cbor"]
 [[example]]
 name = "jetstream_bench"
 required-features = ["jetstream"]
+
+[[example]]
+name = "backfill_audit"
+required-features = ["backfill"]
 
 [[bench]]
 name = "mst_benchmarks"

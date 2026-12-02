@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use rand::Rng;
-use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -34,6 +34,21 @@ pub struct Engine {
     inner: Arc<EngineInner>,
 }
 
+const LOCK_SHARDS: usize = 64;
+/// CARs at or above this size are parsed via `tokio::task::spawn_blocking` so
+/// large repositories do not stall async I/O worker threads.
+const SPAWN_BLOCKING_CAR_THRESHOLD: usize = 256 * 1024;
+
+#[inline]
+fn did_shard(did: &Did) -> usize {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in did.as_str().as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    (h as usize) & (LOCK_SHARDS - 1)
+}
+
 struct EngineInner {
     opts: Options,
     started: AtomicBool,
@@ -46,7 +61,7 @@ struct EngineInner {
     hosts_exhausted: AtomicI64,
     progress_mu: Mutex<()>,
 
-    claim_mu: Mutex<HashMap<Did, Arc<DidClaim>>>,
+    claim_shards: [Mutex<HashMap<Did, Arc<DidClaim>>>; LOCK_SHARDS],
     did_locks: DidLocks,
 }
 
@@ -66,60 +81,138 @@ impl DidClaim {
     }
 }
 
-/// Per-DID async lock table. Callers acquire sorted, unique DID lists so
-/// deadlock cycles are impossible, and only callers naming the same DID
-/// contend. Idle entries are removed on unlock.
-#[derive(Default)]
+/// Sharded per-DID async lock table. Callers acquire locks in strict global
+/// `(shard, did)` order so deadlock cycles are impossible, and only callers
+/// naming the same DID contend. Uncontended locks allocate no `Notify` object.
 struct DidLocks {
-    map: Mutex<HashMap<Did, watch::Receiver<bool>>>,
+    shards: [Mutex<HashMap<Did, Option<Arc<Notify>>>>; LOCK_SHARDS],
+}
+
+impl Default for DidLocks {
+    fn default() -> Self {
+        Self {
+            shards: std::array::from_fn(|_| Mutex::new(HashMap::new())),
+        }
+    }
 }
 
 struct DidLockGuard<'a> {
     locks: &'a DidLocks,
-    held: Vec<(Did, watch::Sender<bool>)>,
+    /// Held DIDs grouped in ascending shard order.
+    held: Vec<(usize, Did)>,
 }
 
 impl Drop for DidLockGuard<'_> {
     fn drop(&mut self) {
-        let mut map = self
-            .locks
-            .map
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for (did, tx) in self.held.drain(..) {
-            map.remove(&did);
-            let _ = tx.send(true);
+        let mut idx = 0;
+        while idx < self.held.len() {
+            let shard = self.held[idx].0;
+            let start = idx;
+            while idx < self.held.len() && self.held[idx].0 == shard {
+                idx += 1;
+            }
+            let mut to_notify = Vec::new();
+            {
+                let mut map = self.locks.shards[shard]
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                for (_, did) in &self.held[start..idx] {
+                    if let Some(Some(notify)) = map.remove(did) {
+                        to_notify.push(notify);
+                    }
+                }
+            }
+            for notify in to_notify {
+                notify.notify_waiters();
+            }
         }
     }
 }
 
 impl DidLocks {
     async fn lock_sorted<'a>(&'a self, dids: &[Did]) -> DidLockGuard<'a> {
-        let mut held = Vec::with_capacity(dids.len());
-        for did in dids {
+        if dids.is_empty() {
+            return DidLockGuard {
+                locks: self,
+                held: Vec::new(),
+            };
+        }
+        if dids.len() == 1 {
+            let did = &dids[0];
+            let shard = did_shard(did);
             loop {
                 let maybe_wait = {
-                    let mut map = self
-                        .map
+                    let mut map = self.shards[shard]
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    match map.get(did) {
+                    match map.get_mut(did) {
                         None => {
-                            let (tx, rx) = watch::channel(false);
-                            map.insert(did.clone(), rx);
-                            held.push((did.clone(), tx));
+                            map.insert(did.clone(), None);
                             None
                         }
-                        Some(existing) => Some(existing.clone()),
+                        Some(slot) => {
+                            let notify =
+                                Arc::clone(slot.get_or_insert_with(|| Arc::new(Notify::new())));
+                            Some(notify.notified_owned())
+                        }
                     }
                 };
                 match maybe_wait {
-                    None => break,
-                    Some(mut rx) => {
-                        let _ = rx.wait_for(|&released| released).await;
+                    None => {
+                        return DidLockGuard {
+                            locks: self,
+                            held: vec![(shard, did.clone())],
+                        };
                     }
+                    Some(notified) => notified.await,
                 }
             }
+        }
+
+        // Order all DIDs by `(shard, did)` so every caller acquires shards and
+        // keys in the exact same global order (deadlock-free) while locking
+        // each shard mutex at most once per uncontended batch.
+        let mut ordered: Vec<(usize, &Did)> = dids.iter().map(|d| (did_shard(d), d)).collect();
+        ordered.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+
+        let mut held = Vec::with_capacity(ordered.len());
+        let mut idx = 0;
+        while idx < ordered.len() {
+            let shard = ordered[idx].0;
+            let mut end = idx + 1;
+            while end < ordered.len() && ordered[end].0 == shard {
+                end += 1;
+            }
+            let mut cur = idx;
+            while cur < end {
+                let maybe_wait = {
+                    let mut map = self.shards[shard]
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut wait = None;
+                    while cur < end {
+                        let did = ordered[cur].1;
+                        match map.get_mut(did) {
+                            None => {
+                                map.insert(did.clone(), None);
+                                held.push((shard, did.clone()));
+                                cur += 1;
+                            }
+                            Some(slot) => {
+                                let notify =
+                                    Arc::clone(slot.get_or_insert_with(|| Arc::new(Notify::new())));
+                                wait = Some(notify.notified_owned());
+                                break;
+                            }
+                        }
+                    }
+                    wait
+                };
+                if let Some(notified) = maybe_wait {
+                    notified.await;
+                }
+            }
+            idx = end;
         }
         DidLockGuard { locks: self, held }
     }
@@ -162,7 +255,7 @@ impl Engine {
                 hosts_drained: AtomicI64::new(0),
                 hosts_exhausted: AtomicI64::new(0),
                 progress_mu: Mutex::new(()),
-                claim_mu: Mutex::new(HashMap::new()),
+                claim_shards: std::array::from_fn(|_| Mutex::new(HashMap::new())),
                 did_locks: DidLocks::default(),
             }),
         }
@@ -818,9 +911,7 @@ impl EngineInner {
         entries: &[ListReposEntry],
     ) -> Result<Vec<RepoJob>, BackfillError> {
         let dids: Vec<Did> = entries.iter().map(|e| e.did.clone()).collect();
-        let mut sorted_dids = dids.clone();
-        sorted_dids.sort();
-        let _guard = self.did_locks.lock_sorted(&sorted_dids).await;
+        let _guard = self.did_locks.lock_sorted(&dids).await;
 
         let recs = self
             .opts
@@ -873,12 +964,11 @@ impl EngineInner {
         }
 
         let mut jobs = Vec::new();
-        let mut claims = self
-            .claim_mu
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         for (entry, rec) in entries.iter().zip(recs.iter()) {
             if self.dispatchable(entry, *rec) {
+                let mut claims = self.claim_shards[did_shard(&entry.did)]
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 jobs.push(claim_locked(&mut claims, host, client, entry));
             }
         }
@@ -1012,8 +1102,7 @@ impl EngineInner {
         };
         let _guard = self.did_locks.lock_sorted(std::slice::from_ref(did)).await;
         let _ = claim.tx.send(Some(terminal));
-        let mut claims = self
-            .claim_mu
+        let mut claims = self.claim_shards[did_shard(did)]
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(existing) = claims.get(did)
@@ -1120,8 +1209,7 @@ impl EngineInner {
         let permit = self
             .acquire_download_slot(cancel, &job.host, client, global_slots)
             .await?;
-        let dl_res = self.download(cancel, client, &job.entry.did).await;
-        drop(permit);
+        let dl_res = self.download(cancel, client, &job.entry.did, permit).await;
         let (rp, commit, _response_host) = dl_res?;
 
         self.opts
@@ -1197,12 +1285,14 @@ impl EngineInner {
         cancel: &CancellationToken,
         client: &SyncClient,
         did: &Did,
+        permit: tokio::sync::SemaphorePermit<'_>,
     ) -> Result<(Repo, Commit, String), BackfillError> {
         let timeout = self.download_timeout();
         if timeout.is_zero() {
-            return self.download_inner(cancel, client, did).await;
+            return self.download_inner(cancel, client, did, permit).await;
         }
-        match tokio::time::timeout(timeout, self.download_inner(cancel, client, did)).await {
+        match tokio::time::timeout(timeout, self.download_inner(cancel, client, did, permit)).await
+        {
             Ok(res) => res,
             Err(_) => {
                 if cancel.is_cancelled() {
@@ -1221,6 +1311,7 @@ impl EngineInner {
         cancel: &CancellationToken,
         client: &SyncClient,
         did: &Did,
+        permit: tokio::sync::SemaphorePermit<'_>,
     ) -> Result<(Repo, Commit, String), BackfillError> {
         let (mut stream, host) = tokio::select! {
             biased;
@@ -1260,9 +1351,22 @@ impl EngineInner {
             rate_monitor.record(chunk.len() as u64)?;
         }
 
+        // Release the fleet-wide network download slot before CPU-bound CAR
+        // verification and MST traversal.
+        drop(permit);
+
         // Repo::load_car verifies every block CID and checks full MST/record
-        // completeness via reachable_blocks.
-        let rp = Repo::load_car(&car_buf)?;
+        // completeness. Offload large CARs so they do not stall Tokio async I/O
+        // worker threads.
+        let rp = if car_buf.len() >= SPAWN_BLOCKING_CAR_THRESHOLD {
+            tokio::task::spawn_blocking(move || Repo::load_car(&car_buf))
+                .await
+                .map_err(|e| {
+                    BackfillError::Sync(SyncError::Sync(format!("load_car task: {e}")))
+                })??
+        } else {
+            Repo::load_car(&car_buf)?
+        };
         if rp.did() != did {
             return Err(BackfillError::DidMismatch {
                 requested: did.to_string(),
