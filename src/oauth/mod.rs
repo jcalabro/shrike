@@ -71,7 +71,7 @@ pub use session::{
     AuthState, MemorySessionStore, MemoryStateStore, Session, SessionStore, StateStore,
 };
 pub use token::{TokenSet, parse_token_response};
-pub use transport::AuthenticatedClient;
+pub use transport::{AuthenticatedClient, RawResponse};
 
 /// Errors that can occur during OAuth operations.
 #[derive(Debug, thiserror::Error)]

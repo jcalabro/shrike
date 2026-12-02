@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use bytes::Bytes;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::crypto::P256SigningKey;
@@ -7,6 +8,15 @@ use crate::oauth::OAuthError;
 use crate::oauth::dpop::{self, NonceStore};
 use crate::oauth::session::Session;
 use crate::oauth::token::TokenSet;
+
+/// Raw HTTP response returned by [`AuthenticatedClient::query_raw`] and
+/// [`AuthenticatedClient::procedure_raw`].
+#[derive(Debug, Clone)]
+pub struct RawResponse {
+    pub body: Vec<u8>,
+    pub headers: reqwest::header::HeaderMap,
+    pub content_type: Option<String>,
+}
 
 /// HTTP client with DPoP authentication for AT Protocol XRPC calls.
 ///
@@ -239,6 +249,106 @@ impl AuthenticatedClient {
             .map_err(|e| OAuthError::Json(e.to_string()))
     }
 
+    /// Execute an XRPC query (GET) with DPoP authentication and return the raw
+    /// response bytes (bounded to `max_bytes`) and headers.
+    pub async fn query_raw<P: Serialize>(
+        &self,
+        nsid: &str,
+        params: &P,
+        max_bytes: usize,
+    ) -> Result<RawResponse, OAuthError> {
+        let url = format!("{}/xrpc/{}", self.host, nsid);
+        let pairs = crate::outbound::query_pairs(params)?;
+        let access_token = {
+            let token_set = self.token_set.read().await;
+            token_set.access_token.clone()
+        };
+
+        for attempt in 0..2 {
+            let nonce = self.nonces.get(&NonceStore::origin_from_url(&url)?);
+            let proof = dpop::create_dpop_proof(
+                &self.dpop_key,
+                "GET",
+                &url,
+                nonce.as_deref(),
+                Some(&access_token),
+            )?;
+            let rb = self
+                .http
+                .get(&url)
+                .query(&pairs)
+                .header("Authorization", format!("DPoP {access_token}"))
+                .header("DPoP", &proof);
+            let resp = crate::outbound::apply_user_agent(rb).send().await?;
+            self.update_nonce_from_response(&url, &resp)?;
+
+            if attempt == 0 && is_dpop_nonce_challenge(&resp) {
+                continue;
+            }
+            return read_raw_response(nsid, resp, max_bytes).await;
+        }
+
+        Err(OAuthError::Http(format!(
+            "XRPC {nsid} failed after DPoP nonce retry"
+        )))
+    }
+
+    /// Execute an XRPC procedure (POST with raw bytes body) with DPoP
+    /// authentication, optional query parameters, and bounded response reading.
+    ///
+    /// Takes `Bytes` so the request body can be cheaply retried on a
+    /// `use_dpop_nonce` 401 challenge.
+    pub async fn procedure_raw<P: Serialize>(
+        &self,
+        nsid: &str,
+        params: Option<&P>,
+        content_type: &str,
+        body: Bytes,
+        max_bytes: usize,
+    ) -> Result<RawResponse, OAuthError> {
+        let url = format!("{}/xrpc/{}", self.host, nsid);
+        let pairs = match params {
+            Some(p) => Some(crate::outbound::query_pairs(p)?),
+            None => None,
+        };
+        let access_token = {
+            let token_set = self.token_set.read().await;
+            token_set.access_token.clone()
+        };
+
+        for attempt in 0..2 {
+            let nonce = self.nonces.get(&NonceStore::origin_from_url(&url)?);
+            let proof = dpop::create_dpop_proof(
+                &self.dpop_key,
+                "POST",
+                &url,
+                nonce.as_deref(),
+                Some(&access_token),
+            )?;
+            let mut rb = self
+                .http
+                .post(&url)
+                .header("Content-Type", content_type)
+                .header("Authorization", format!("DPoP {access_token}"))
+                .header("DPoP", &proof)
+                .body(body.clone());
+            if let Some(ref q) = pairs {
+                rb = rb.query(q);
+            }
+            let resp = crate::outbound::apply_user_agent(rb).send().await?;
+            self.update_nonce_from_response(&url, &resp)?;
+
+            if attempt == 0 && is_dpop_nonce_challenge(&resp) {
+                continue;
+            }
+            return read_raw_response(nsid, resp, max_bytes).await;
+        }
+
+        Err(OAuthError::Http(format!(
+            "XRPC {nsid} failed after DPoP nonce retry"
+        )))
+    }
+
     /// Extract and store a `DPoP-Nonce` header from a response.
     fn update_nonce_from_response(
         &self,
@@ -253,6 +363,51 @@ impl AuthenticatedClient {
         }
         Ok(())
     }
+}
+
+fn is_dpop_nonce_challenge(resp: &reqwest::Response) -> bool {
+    resp.status() == reqwest::StatusCode::UNAUTHORIZED
+        && resp
+            .headers()
+            .get("www-authenticate")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.contains("use_dpop_nonce"))
+}
+
+async fn read_raw_response(
+    nsid: &str,
+    resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<RawResponse, OAuthError> {
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let body = crate::outbound::read_capped(resp, 64 * 1024)
+            .await
+            .ok()
+            .flatten()
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        return Err(OAuthError::Http(format!(
+            "XRPC {nsid} returned {status}: {body}"
+        )));
+    }
+    let headers = resp.headers().clone();
+    let content_type = headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let body = crate::outbound::read_capped(resp, max_bytes)
+        .await?
+        .ok_or_else(|| {
+            OAuthError::Http(format!(
+                "XRPC {nsid} response body exceeded {max_bytes} byte limit"
+            ))
+        })?;
+    Ok(RawResponse {
+        body,
+        headers,
+        content_type,
+    })
 }
 
 #[cfg(test)]

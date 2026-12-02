@@ -2,7 +2,8 @@ use std::collections::HashSet;
 
 use super::{
     AccountAction, AccountAttr, AccountPermission, AtprotoScope, BlobPermission, IdentityAttr,
-    IdentityPermission, RepoAction, RepoPermission, RpcPermission, ScopeMissingError,
+    IdentityPermission, RepoAction, RepoPermission, RpcPermission, ScopeMissingError, SpaceAction,
+    SpaceManage, SpacePermission,
 };
 
 /// The permissions granted by an OAuth token's scope.
@@ -41,6 +42,7 @@ pub struct ScopePermissions {
     identity: Vec<IdentityPermission>,
     repo: Vec<RepoPermission>,
     rpc: Vec<RpcPermission>,
+    space: Vec<SpacePermission>,
 }
 
 impl ScopePermissions {
@@ -63,6 +65,7 @@ impl ScopePermissions {
                 Ok(AtprotoScope::Identity(p)) => perms.identity.push(p),
                 Ok(AtprotoScope::Repo(p)) => perms.repo.push(p),
                 Ok(AtprotoScope::Rpc(p)) => perms.rpc.push(p),
+                Ok(AtprotoScope::Space(p)) => perms.space.push(p),
                 _ => {}
             }
         }
@@ -176,6 +179,109 @@ impl ScopePermissions {
         check(self.allows_rpc(aud, lxm), || {
             RpcPermission::scope_needed_for(aud, lxm)
         })
+    }
+
+    /// Whether reading records from all writers in the target space is allowed.
+    /// Legacy `transition:*` scopes never grant space access.
+    pub fn allows_space_read(&self, authority: &str, space_type: &str, skey: &str) -> bool {
+        self.space
+            .iter()
+            .any(|p| p.matches_read(authority, space_type, skey))
+    }
+
+    /// Like [`allows_space_read`](Self::allows_space_read), naming the missing scope.
+    pub fn assert_space_read(
+        &self,
+        authority: &str,
+        space_type: &str,
+        skey: &str,
+    ) -> Result<(), ScopeMissingError> {
+        check(self.allows_space_read(authority, space_type, skey), || {
+            SpacePermission::scope_needed_for_read(authority, space_type, skey)
+        })
+    }
+
+    /// Whether reading the user's own records in the target space is allowed.
+    /// Legacy `transition:*` scopes never grant space access.
+    pub fn allows_space_read_self(&self, authority: &str, space_type: &str, skey: &str) -> bool {
+        self.space
+            .iter()
+            .any(|p| p.matches_read_self(authority, space_type, skey))
+    }
+
+    /// Like [`allows_space_read_self`](Self::allows_space_read_self), naming the missing scope.
+    pub fn assert_space_read_self(
+        &self,
+        authority: &str,
+        space_type: &str,
+        skey: &str,
+    ) -> Result<(), ScopeMissingError> {
+        check(
+            self.allows_space_read_self(authority, space_type, skey),
+            || SpacePermission::scope_needed_for_read_self(authority, space_type, skey),
+        )
+    }
+
+    /// Whether writing (`create`/`update`/`delete`) `collection` in the target
+    /// space is allowed. Legacy `transition:*` scopes never grant space access.
+    pub fn allows_space_write(
+        &self,
+        authority: &str,
+        space_type: &str,
+        skey: &str,
+        collection: &str,
+        action: SpaceAction,
+    ) -> bool {
+        self.space
+            .iter()
+            .any(|p| p.matches_write(authority, space_type, skey, collection, action))
+    }
+
+    /// Like [`allows_space_write`](Self::allows_space_write), naming the missing scope.
+    pub fn assert_space_write(
+        &self,
+        authority: &str,
+        space_type: &str,
+        skey: &str,
+        collection: &str,
+        action: SpaceAction,
+    ) -> Result<(), ScopeMissingError> {
+        check(
+            self.allows_space_write(authority, space_type, skey, collection, action),
+            || {
+                SpacePermission::scope_needed_for_write(
+                    authority, space_type, skey, collection, action,
+                )
+            },
+        )
+    }
+
+    /// Whether space management operation `op` on the target space is allowed.
+    /// Legacy `transition:*` scopes never grant space access.
+    pub fn allows_space_manage(
+        &self,
+        authority: &str,
+        space_type: &str,
+        skey: &str,
+        op: SpaceManage,
+    ) -> bool {
+        self.space
+            .iter()
+            .any(|p| p.matches_manage(authority, space_type, skey, op))
+    }
+
+    /// Like [`allows_space_manage`](Self::allows_space_manage), naming the missing scope.
+    pub fn assert_space_manage(
+        &self,
+        authority: &str,
+        space_type: &str,
+        skey: &str,
+        op: SpaceManage,
+    ) -> Result<(), ScopeMissingError> {
+        check(
+            self.allows_space_manage(authority, space_type, skey, op),
+            || SpacePermission::scope_needed_for_manage(authority, space_type, skey, op),
+        )
     }
 }
 
@@ -481,5 +587,54 @@ mod tests {
         );
         assert!(set.allows_rpc(WEB, "app.bsky.feed.getFeed"));
         assert!(!set.allows_rpc(WEB, "app.bsky.feed.getTimeline"));
+    }
+
+    #[test]
+    fn space_permissions_and_transition_isolation() {
+        // Legacy transition:* scopes NEVER grant any space permissions.
+        let legacy = ScopePermissions::with_transition_scopes(
+            "atproto transition:generic transition:email transition:chat.bsky",
+        );
+        assert!(!legacy.allows_space_read(WEB, "com.atmoboards.forum", "default"));
+        assert!(!legacy.allows_space_read_self(WEB, "com.atmoboards.forum", "default"));
+        assert!(!legacy.allows_space_write(
+            WEB,
+            "com.atmoboards.forum",
+            "default",
+            "com.atmoboards.thread",
+            SpaceAction::Create,
+        ));
+        assert!(!legacy.allows_space_manage(
+            WEB,
+            "com.atmoboards.forum",
+            "default",
+            SpaceManage::Update,
+        ));
+
+        let perms = ScopePermissions::new(
+            "atproto space:com.atmoboards.forum?authority=*&collection=com.atmoboards.thread&manage=update",
+        );
+        assert!(perms.allows_space_read(WEB, "com.atmoboards.forum", "default"));
+        assert!(perms.allows_space_read_self(WEB, "com.atmoboards.forum", "default"));
+        assert!(perms.allows_space_write(
+            WEB,
+            "com.atmoboards.forum",
+            "default",
+            "com.atmoboards.thread",
+            SpaceAction::Create,
+        ));
+        assert!(perms.allows_space_manage(
+            WEB,
+            "com.atmoboards.forum",
+            "default",
+            SpaceManage::Update,
+        ));
+        assert_eq!(
+            perms
+                .assert_space_manage(WEB, "com.atmoboards.forum", "default", SpaceManage::Delete,)
+                .unwrap_err()
+                .scope(),
+            "space:com.atmoboards.forum?authority=did:web:example.com&skey=default&action=read_self&manage=delete"
+        );
     }
 }

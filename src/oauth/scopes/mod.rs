@@ -45,6 +45,7 @@ mod include;
 mod permissions;
 mod repo;
 mod rpc;
+mod space;
 mod syntax;
 
 use std::fmt;
@@ -57,6 +58,7 @@ pub use include::{IncludeScope, IncludedPermission, LexPermission, PermissionSet
 pub use permissions::ScopePermissions;
 pub use repo::{RepoAction, RepoPermission};
 pub use rpc::RpcPermission;
+pub use space::{SpaceAction, SpaceAuthority, SpaceManage, SpacePermission};
 
 /// Defines a fieldless enum with string names, `ALL`, `as_str`, `FromStr` and
 /// `Display`.
@@ -179,6 +181,7 @@ pub enum AtprotoScope {
     Include(IncludeScope),
     Repo(RepoPermission),
     Rpc(RpcPermission),
+    Space(SpacePermission),
 }
 
 impl FromStr for AtprotoScope {
@@ -203,6 +206,7 @@ impl FromStr for AtprotoScope {
                     "include" => IncludeScope::from_syntax(&syntax).map(AtprotoScope::Include),
                     "repo" => RepoPermission::from_syntax(&syntax).map(AtprotoScope::Repo),
                     "rpc" => RpcPermission::from_syntax(&syntax).map(AtprotoScope::Rpc),
+                    "space" => SpacePermission::from_syntax(&syntax).map(AtprotoScope::Space),
                     _ => None,
                 }
                 .ok_or_else(invalid)?
@@ -224,6 +228,7 @@ impl fmt::Display for AtprotoScope {
             AtprotoScope::Include(p) => p.fmt(f),
             AtprotoScope::Repo(p) => p.fmt(f),
             AtprotoScope::Rpc(p) => p.fmt(f),
+            AtprotoScope::Space(p) => p.fmt(f),
         }
     }
 }
