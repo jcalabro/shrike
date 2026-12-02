@@ -16,6 +16,7 @@ pub struct ServerCreateAccountInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
     /// A signed DID PLC operation to be submitted as part of importing an existing account to this instance. NOTE: this optional field may be updated when full account migration is implemented.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub plc_op: serde_json::Value,
     /// DID PLC rotation key (aka, recovery key) to be included in PLC creation operation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -36,6 +37,7 @@ pub struct ServerCreateAccountOutput {
     /// The DID of the new account.
     pub did: crate::syntax::Did,
     /// Complete DID document.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub did_doc: serde_json::Value,
     pub handle: crate::syntax::Handle,
     pub refresh_jwt: String,

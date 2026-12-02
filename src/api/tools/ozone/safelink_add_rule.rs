@@ -12,6 +12,9 @@ pub struct SafelinkAddRuleInput {
     pub created_by: Option<crate::syntax::Did>,
     pub pattern: crate::api::tools::ozone::SafelinkDefsPatternType,
     pub reason: crate::api::tools::ozone::SafelinkDefsReasonType,
+    /// Source of the rule
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// The URL or domain to apply the rule to
     pub url: String,
     /// Extra fields not defined in the schema.

@@ -1588,6 +1588,9 @@ impl<'a> EmbedRecordViewNotFoundCborView<'a> {
 pub struct EmbedRecordViewRecord {
     pub author: crate::api::app::bsky::ActorDefsProfileViewBasic,
     pub cid: String,
+    /// Present if the record has been edited. Timestamp when the current version of the record was indexed. indexedAt is unchanged by edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_at: Option<crate::syntax::Datetime>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub embeds: Vec<EmbedRecordViewRecordEmbedsUnion>,
     pub indexed_at: crate::syntax::Datetime,
@@ -1595,6 +1598,12 @@ pub struct EmbedRecordViewRecord {
     pub labels: Vec<crate::api::com::atproto::LabelDefsLabel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub like_count: Option<i64>,
+    /// The total number of posts in the contiguous OP thread that this post belongs to. Only present when this post is part of the OP thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op_thread_post_count: Option<i64>,
+    /// The 1-indexed position of this post within the contiguous OP thread. Only present when this post is part of the OP thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op_thread_post_index: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quote_count: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1901,6 +1910,9 @@ impl EmbedRecordViewRecord {
             if !self.labels.is_empty() {
                 count += 1;
             }
+            if self.edited_at.is_some() {
+                count += 1;
+            }
             if self.like_count.is_some() {
                 count += 1;
             }
@@ -1911,6 +1923,12 @@ impl EmbedRecordViewRecord {
                 count += 1;
             }
             if self.repost_count.is_some() {
+                count += 1;
+            }
+            if self.op_thread_post_count.is_some() {
+                count += 1;
+            }
+            if self.op_thread_post_index.is_some() {
                 count += 1;
             }
             crate::cbor::Encoder::new(&mut *buf).encode_map_header(count)?;
@@ -1936,6 +1954,12 @@ impl EmbedRecordViewRecord {
                     item.encode_cbor(buf)?;
                 }
             }
+            if self.edited_at.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("editedAt")?;
+                if let Some(ref val) = self.edited_at {
+                    crate::cbor::Encoder::new(&mut *buf).encode_text(val.as_str())?;
+                }
+            }
             crate::cbor::Encoder::new(&mut *buf).encode_text("indexedAt")?;
             crate::cbor::Encoder::new(&mut *buf).encode_text(self.indexed_at.as_str())?;
             if self.like_count.is_some() {
@@ -1959,6 +1983,18 @@ impl EmbedRecordViewRecord {
             if self.repost_count.is_some() {
                 crate::cbor::Encoder::new(&mut *buf).encode_text("repostCount")?;
                 if let Some(ref val) = self.repost_count {
+                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
+                }
+            }
+            if self.op_thread_post_count.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("opThreadPostCount")?;
+                if let Some(ref val) = self.op_thread_post_count {
+                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
+                }
+            }
+            if self.op_thread_post_index.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("opThreadPostIndex")?;
+                if let Some(ref val) = self.op_thread_post_index {
                     crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
                 }
             }
@@ -1998,6 +2034,13 @@ impl EmbedRecordViewRecord {
                 }
                 pairs.push(("labels", vbuf));
             }
+            if self.edited_at.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.edited_at {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_text(val.as_str())?;
+                }
+                pairs.push(("editedAt", vbuf));
+            }
             {
                 let mut vbuf = Vec::new();
                 crate::cbor::Encoder::new(&mut vbuf).encode_text(self.indexed_at.as_str())?;
@@ -2031,6 +2074,20 @@ impl EmbedRecordViewRecord {
                 }
                 pairs.push(("repostCount", vbuf));
             }
+            if self.op_thread_post_count.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.op_thread_post_count {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
+                }
+                pairs.push(("opThreadPostCount", vbuf));
+            }
+            if self.op_thread_post_index.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.op_thread_post_index {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
+                }
+                pairs.push(("opThreadPostIndex", vbuf));
+            }
             for (k, v) in &self.extra_cbor {
                 pairs.push((k.as_str(), v.clone()));
             }
@@ -2059,11 +2116,14 @@ impl EmbedRecordViewRecord {
         let mut field_author: Option<crate::api::app::bsky::ActorDefsProfileViewBasic> = None;
         let mut field_embeds: Vec<EmbedRecordViewRecordEmbedsUnion> = Vec::new();
         let mut field_labels: Vec<crate::api::com::atproto::LabelDefsLabel> = Vec::new();
+        let mut field_edited_at: Option<crate::syntax::Datetime> = None;
         let mut field_indexed_at: Option<crate::syntax::Datetime> = None;
         let mut field_like_count: Option<i64> = None;
         let mut field_quote_count: Option<i64> = None;
         let mut field_reply_count: Option<i64> = None;
         let mut field_repost_count: Option<i64> = None;
+        let mut field_op_thread_post_count: Option<i64> = None;
+        let mut field_op_thread_post_index: Option<i64> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
@@ -2116,6 +2176,17 @@ impl EmbedRecordViewRecord {
                         }
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    }
+                }
+                "editedAt" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_edited_at = Some(
+                            crate::syntax::Datetime::try_from(s)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
                 "indexedAt" => {
@@ -2209,6 +2280,46 @@ impl EmbedRecordViewRecord {
                         }
                     }
                 }
+                "opThreadPostCount" => {
+                    let value = decoder.decode()?;
+                    match value {
+                        crate::cbor::Value::Unsigned(n) => {
+                            field_op_thread_post_count = Some(i64::try_from(n).map_err(|_| {
+                                crate::cbor::CborError::InvalidCbor(
+                                    "integer out of i64 range".into(),
+                                )
+                            })?);
+                        }
+                        crate::cbor::Value::Signed(n) => {
+                            field_op_thread_post_count = Some(n);
+                        }
+                        _ => {
+                            return Err(crate::cbor::CborError::InvalidCbor(
+                                "expected integer".into(),
+                            ));
+                        }
+                    }
+                }
+                "opThreadPostIndex" => {
+                    let value = decoder.decode()?;
+                    match value {
+                        crate::cbor::Value::Unsigned(n) => {
+                            field_op_thread_post_index = Some(i64::try_from(n).map_err(|_| {
+                                crate::cbor::CborError::InvalidCbor(
+                                    "integer out of i64 range".into(),
+                                )
+                            })?);
+                        }
+                        crate::cbor::Value::Signed(n) => {
+                            field_op_thread_post_index = Some(n);
+                        }
+                        _ => {
+                            return Err(crate::cbor::CborError::InvalidCbor(
+                                "expected integer".into(),
+                            ));
+                        }
+                    }
+                }
                 _ => {
                     let value = decoder.decode()?;
                     let raw = crate::cbor::encode_value(&value)?;
@@ -2233,6 +2344,7 @@ impl EmbedRecordViewRecord {
             })?,
             embeds: field_embeds,
             labels: field_labels,
+            edited_at: field_edited_at,
             indexed_at: field_indexed_at.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'indexedAt'".into())
             })?,
@@ -2240,6 +2352,8 @@ impl EmbedRecordViewRecord {
             quote_count: field_quote_count,
             reply_count: field_reply_count,
             repost_count: field_repost_count,
+            op_thread_post_count: field_op_thread_post_count,
+            op_thread_post_index: field_op_thread_post_index,
             extra: std::collections::HashMap::new(),
             extra_cbor,
         })
@@ -2259,11 +2373,14 @@ impl EmbedRecordViewRecord {
         let mut field_author: Option<crate::api::app::bsky::ActorDefsProfileViewBasic> = None;
         let mut field_embeds: Vec<EmbedRecordViewRecordEmbedsUnion> = Vec::new();
         let mut field_labels: Vec<crate::api::com::atproto::LabelDefsLabel> = Vec::new();
+        let mut field_edited_at: Option<crate::syntax::Datetime> = None;
         let mut field_indexed_at: Option<crate::syntax::Datetime> = None;
         let mut field_like_count: Option<i64> = None;
         let mut field_quote_count: Option<i64> = None;
         let mut field_reply_count: Option<i64> = None;
         let mut field_repost_count: Option<i64> = None;
+        let mut field_op_thread_post_count: Option<i64> = None;
+        let mut field_op_thread_post_index: Option<i64> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         for (key, value) in entries {
@@ -2311,6 +2428,16 @@ impl EmbedRecordViewRecord {
                         }
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    }
+                }
+                "editedAt" => {
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_edited_at = Some(
+                            crate::syntax::Datetime::try_from(s)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
                 "indexedAt" => {
@@ -2383,6 +2510,36 @@ impl EmbedRecordViewRecord {
                         ));
                     }
                 },
+                "opThreadPostCount" => match value {
+                    crate::cbor::Value::Unsigned(n) => {
+                        field_op_thread_post_count = Some(i64::try_from(n).map_err(|_| {
+                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
+                        })?);
+                    }
+                    crate::cbor::Value::Signed(n) => {
+                        field_op_thread_post_count = Some(n);
+                    }
+                    _ => {
+                        return Err(crate::cbor::CborError::InvalidCbor(
+                            "expected integer".into(),
+                        ));
+                    }
+                },
+                "opThreadPostIndex" => match value {
+                    crate::cbor::Value::Unsigned(n) => {
+                        field_op_thread_post_index = Some(i64::try_from(n).map_err(|_| {
+                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
+                        })?);
+                    }
+                    crate::cbor::Value::Signed(n) => {
+                        field_op_thread_post_index = Some(n);
+                    }
+                    _ => {
+                        return Err(crate::cbor::CborError::InvalidCbor(
+                            "expected integer".into(),
+                        ));
+                    }
+                },
                 _ => {
                     let raw = crate::cbor::encode_value(&value)?;
                     extra_cbor.push((key.to_string(), raw));
@@ -2403,6 +2560,7 @@ impl EmbedRecordViewRecord {
             })?,
             embeds: field_embeds,
             labels: field_labels,
+            edited_at: field_edited_at,
             indexed_at: field_indexed_at.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'indexedAt'".into())
             })?,
@@ -2410,6 +2568,8 @@ impl EmbedRecordViewRecord {
             quote_count: field_quote_count,
             reply_count: field_reply_count,
             repost_count: field_repost_count,
+            op_thread_post_count: field_op_thread_post_count,
+            op_thread_post_index: field_op_thread_post_index,
             extra: std::collections::HashMap::new(),
             extra_cbor,
         })
@@ -2425,11 +2585,14 @@ pub struct EmbedRecordViewRecordCborView<'a> {
     pub author: crate::api::app::bsky::ActorDefsProfileViewBasicCborView<'a>,
     pub embeds: Vec<EmbedRecordViewRecordEmbedsUnion>,
     pub labels: Vec<crate::api::com::atproto::LabelDefsLabel>,
+    pub edited_at: Option<crate::syntax::DatetimeRef<'a>>,
     pub indexed_at: crate::syntax::DatetimeRef<'a>,
     pub like_count: Option<i64>,
     pub quote_count: Option<i64>,
     pub reply_count: Option<i64>,
     pub repost_count: Option<i64>,
+    pub op_thread_post_count: Option<i64>,
+    pub op_thread_post_index: Option<i64>,
     pub extra_cbor: Vec<(&'a str, &'a [u8])>,
     raw_cbor: &'a [u8],
 }
@@ -2451,11 +2614,14 @@ impl<'a> EmbedRecordViewRecordCborView<'a> {
             author: self.author.to_owned()?,
             embeds: self.embeds.clone(),
             labels: self.labels.clone(),
+            edited_at: self.edited_at.as_ref().map(|value| (*value).to_owned()),
             indexed_at: self.indexed_at.to_owned(),
             like_count: self.like_count,
             quote_count: self.quote_count,
             reply_count: self.reply_count,
             repost_count: self.repost_count,
+            op_thread_post_count: self.op_thread_post_count,
+            op_thread_post_index: self.op_thread_post_index,
             extra: std::collections::HashMap::new(),
             extra_cbor: self
                 .extra_cbor
@@ -2479,11 +2645,14 @@ impl<'a> EmbedRecordViewRecordCborView<'a> {
             None;
         let mut field_embeds: Vec<EmbedRecordViewRecordEmbedsUnion> = Vec::new();
         let mut field_labels: Vec<crate::api::com::atproto::LabelDefsLabel> = Vec::new();
+        let mut field_edited_at: Option<crate::syntax::DatetimeRef<'a>> = None;
         let mut field_indexed_at: Option<crate::syntax::DatetimeRef<'a>> = None;
         let mut field_like_count: Option<i64> = None;
         let mut field_quote_count: Option<i64> = None;
         let mut field_reply_count: Option<i64> = None;
         let mut field_repost_count: Option<i64> = None;
+        let mut field_op_thread_post_count: Option<i64> = None;
+        let mut field_op_thread_post_index: Option<i64> = None;
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x63\x63\x69\x64", |decoder| {
@@ -2527,6 +2696,13 @@ impl<'a> EmbedRecordViewRecordCborView<'a> {
             } else {
                 return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
             }
+            Ok(())
+        })?;
+        entries.try_field(b"\x68\x65\x64\x69\x74\x65\x64\x41\x74", |decoder| {
+            field_edited_at = Some(
+                crate::syntax::DatetimeRef::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         entries.try_field(b"\x69\x69\x6e\x64\x65\x78\x65\x64\x41\x74", |decoder| {
@@ -2615,6 +2791,50 @@ impl<'a> EmbedRecordViewRecordCborView<'a> {
                 Ok(())
             },
         )?;
+        entries.try_field(
+            b"\x71\x6f\x70\x54\x68\x72\x65\x61\x64\x50\x6f\x73\x74\x43\x6f\x75\x6e\x74",
+            |decoder| {
+                let value = decoder.decode()?;
+                match value {
+                    crate::cbor::Value::Unsigned(n) => {
+                        field_op_thread_post_count = Some(i64::try_from(n).map_err(|_| {
+                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
+                        })?);
+                    }
+                    crate::cbor::Value::Signed(n) => {
+                        field_op_thread_post_count = Some(n);
+                    }
+                    _ => {
+                        return Err(crate::cbor::CborError::InvalidCbor(
+                            "expected integer".into(),
+                        ));
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x71\x6f\x70\x54\x68\x72\x65\x61\x64\x50\x6f\x73\x74\x49\x6e\x64\x65\x78",
+            |decoder| {
+                let value = decoder.decode()?;
+                match value {
+                    crate::cbor::Value::Unsigned(n) => {
+                        field_op_thread_post_index = Some(i64::try_from(n).map_err(|_| {
+                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
+                        })?);
+                    }
+                    crate::cbor::Value::Signed(n) => {
+                        field_op_thread_post_index = Some(n);
+                    }
+                    _ => {
+                        return Err(crate::cbor::CborError::InvalidCbor(
+                            "expected integer".into(),
+                        ));
+                    }
+                }
+                Ok(())
+            },
+        )?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"cid" => {
@@ -2657,6 +2877,12 @@ impl<'a> EmbedRecordViewRecordCborView<'a> {
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
                     }
+                }
+                b"editedAt" => {
+                    field_edited_at = Some(
+                        crate::syntax::DatetimeRef::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 b"indexedAt" => {
                     field_indexed_at = Some(
@@ -2744,6 +2970,46 @@ impl<'a> EmbedRecordViewRecordCborView<'a> {
                         }
                     }
                 }
+                b"opThreadPostCount" => {
+                    let value = decoder.decode()?;
+                    match value {
+                        crate::cbor::Value::Unsigned(n) => {
+                            field_op_thread_post_count = Some(i64::try_from(n).map_err(|_| {
+                                crate::cbor::CborError::InvalidCbor(
+                                    "integer out of i64 range".into(),
+                                )
+                            })?);
+                        }
+                        crate::cbor::Value::Signed(n) => {
+                            field_op_thread_post_count = Some(n);
+                        }
+                        _ => {
+                            return Err(crate::cbor::CborError::InvalidCbor(
+                                "expected integer".into(),
+                            ));
+                        }
+                    }
+                }
+                b"opThreadPostIndex" => {
+                    let value = decoder.decode()?;
+                    match value {
+                        crate::cbor::Value::Unsigned(n) => {
+                            field_op_thread_post_index = Some(i64::try_from(n).map_err(|_| {
+                                crate::cbor::CborError::InvalidCbor(
+                                    "integer out of i64 range".into(),
+                                )
+                            })?);
+                        }
+                        crate::cbor::Value::Signed(n) => {
+                            field_op_thread_post_index = Some(n);
+                        }
+                        _ => {
+                            return Err(crate::cbor::CborError::InvalidCbor(
+                                "expected integer".into(),
+                            ));
+                        }
+                    }
+                }
                 _ => {
                     let key = core::str::from_utf8(key).map_err(|_| {
                         crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
@@ -2771,6 +3037,7 @@ impl<'a> EmbedRecordViewRecordCborView<'a> {
             })?,
             embeds: field_embeds,
             labels: field_labels,
+            edited_at: field_edited_at,
             indexed_at: field_indexed_at.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'indexedAt'".into())
             })?,
@@ -2778,6 +3045,8 @@ impl<'a> EmbedRecordViewRecordCborView<'a> {
             quote_count: field_quote_count,
             reply_count: field_reply_count,
             repost_count: field_repost_count,
+            op_thread_post_count: field_op_thread_post_count,
+            op_thread_post_index: field_op_thread_post_index,
             extra_cbor,
             raw_cbor: &decoder.raw_input()[start..decoder.position()],
         })

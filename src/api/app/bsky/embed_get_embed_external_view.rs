@@ -3,10 +3,13 @@
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EmbedGetEmbedExternalViewParams {
-    /// AT-URIs of any Atmosphere records that can be resolved and used to construct #externalView views. Example: a site.standard.document and optionally its associated site.standard.publication.
+    /// The canonical AT URI of the atproto record found on the webpage. When provided, takes precedence over `uris`, which is then ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_uri: Option<String>,
+    /// Legacy input for Standard.site callers, ignored when `canonicalUri` is provided. A single record is selected from it: the first site.standard.document URI, otherwise the first site.standard.publication URI. Other entries are ignored; a document's publication is discovered from the document itself.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uris: Vec<String>,
-    /// The canonical web URL the embed represents (typically the URL the user pasted into the composer). Used as the returned view's `uri`. May be used for validation in the future.
+    /// The canonical web URL the embed represents (typically the URL the user pasted into the composer). Used as the returned view's `uri`, and validated against the resolved records.
     pub url: String,
 }
 
@@ -15,10 +18,18 @@ pub struct EmbedGetEmbedExternalViewParams {
 pub struct EmbedGetEmbedExternalViewOutput {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub associated_records: Vec<serde_json::Value>,
-    /// StrongRefs (URI+CID) of the Atmosphere records that backed this view, suitable for embedding into a post's external.associatedRefs.
+    /// StrongRefs (URI+CID) of the Atmosphere records selected for persistence in a post, suitable for embedding into its external.associatedRefs: the canonical record, plus only the additional records the service chooses to persist for its collection. This can be a subset of the records used to render `data`, which may also draw on other hydrated records such as recommendations, subscriptions, or favorites. Present only when validation passed. Index-aligned with `associatedRecords`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub associated_refs: Vec<crate::api::com::atproto::RepoStrongRef>,
-    /// Hydrated view of the embed. Present only when the resolved records back the requested URL and supply enough information to populate the required `viewExternal` fields. Omitted alongside the rest of the response when no records resolved or validation failed.
+    /// Preferred to #view. Hydrated data of the embed. Present only when validation passed and the records supply enough information to populate the required fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<EmbedGetEmbedExternalViewOutputDataUnion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverified_associated_records: Vec<serde_json::Value>,
+    /// StrongRefs (URI+CID) of the same persistence-selected Atmosphere records (the canonical record plus chosen additional records) when validation of the requested `url` failed. These must not be written to a post. Index-aligned with `unverifiedAssociatedRecords`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverified_associated_refs: Vec<crate::api::com::atproto::RepoStrongRef>,
+    /// Legacy hydrated view of the embed, returned for Standard.site records only. Present only when validation passed and the records supply enough information to populate the required `viewExternal` fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<crate::api::app::bsky::EmbedExternalView>,
     /// Extra fields not defined in the schema.
@@ -26,7 +37,261 @@ pub struct EmbedGetEmbedExternalViewOutput {
     pub extra: std::collections::HashMap<String, serde_json::Value>,
 }
 
-/// EmbedGetEmbedExternalView — Resolve one or more AT-URIs into the data needed to render an enhanced external embed. Returns `associatedRefs` (strongRefs to embed into a post's external.associatedRefs), the raw `associatedRecords`, and a hydrated `view`. The response is empty (`{}`) when no records were resolvable, or when validation determined the resolved records don't actually back the requested URL; clients should fall back to their own link-card rendering in that case and skip writing strongRefs to the post.
+/// Preferred to #view. Hydrated data of the embed. Present only when validation passed and the records supply enough information to populate the required fields.
+#[derive(Debug, Clone)]
+pub enum EmbedGetEmbedExternalViewOutputDataUnion {
+    EmbedExternalViewArticle(Box<crate::api::app::bsky::EmbedExternalViewArticle>),
+    EmbedExternalViewArticlePublication(
+        Box<crate::api::app::bsky::EmbedExternalViewArticlePublication>,
+    ),
+    EmbedExternalViewGallery(Box<crate::api::app::bsky::EmbedExternalViewGallery>),
+    EmbedExternalViewLivestream(Box<crate::api::app::bsky::EmbedExternalViewLivestream>),
+    Unknown(crate::api::UnknownUnionVariant),
+}
+
+impl serde::Serialize for EmbedGetEmbedExternalViewOutputDataUnion {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            EmbedGetEmbedExternalViewOutputDataUnion::EmbedExternalViewArticle(inner) => {
+                let mut map =
+                    serde_json::to_value(inner.as_ref()).map_err(serde::ser::Error::custom)?;
+                if let serde_json::Value::Object(ref mut m) = map {
+                    m.insert(
+                        "$type".to_string(),
+                        serde_json::Value::String(
+                            "app.bsky.embed.external#viewArticle".to_string(),
+                        ),
+                    );
+                }
+                map.serialize(serializer)
+            }
+            EmbedGetEmbedExternalViewOutputDataUnion::EmbedExternalViewArticlePublication(
+                inner,
+            ) => {
+                let mut map =
+                    serde_json::to_value(inner.as_ref()).map_err(serde::ser::Error::custom)?;
+                if let serde_json::Value::Object(ref mut m) = map {
+                    m.insert(
+                        "$type".to_string(),
+                        serde_json::Value::String(
+                            "app.bsky.embed.external#viewArticlePublication".to_string(),
+                        ),
+                    );
+                }
+                map.serialize(serializer)
+            }
+            EmbedGetEmbedExternalViewOutputDataUnion::EmbedExternalViewGallery(inner) => {
+                let mut map =
+                    serde_json::to_value(inner.as_ref()).map_err(serde::ser::Error::custom)?;
+                if let serde_json::Value::Object(ref mut m) = map {
+                    m.insert(
+                        "$type".to_string(),
+                        serde_json::Value::String(
+                            "app.bsky.embed.external#viewGallery".to_string(),
+                        ),
+                    );
+                }
+                map.serialize(serializer)
+            }
+            EmbedGetEmbedExternalViewOutputDataUnion::EmbedExternalViewLivestream(inner) => {
+                let mut map =
+                    serde_json::to_value(inner.as_ref()).map_err(serde::ser::Error::custom)?;
+                if let serde_json::Value::Object(ref mut m) = map {
+                    m.insert(
+                        "$type".to_string(),
+                        serde_json::Value::String(
+                            "app.bsky.embed.external#viewLivestream".to_string(),
+                        ),
+                    );
+                }
+                map.serialize(serializer)
+            }
+            EmbedGetEmbedExternalViewOutputDataUnion::Unknown(v) => {
+                if let Some(ref j) = v.json {
+                    j.serialize(serializer)
+                } else {
+                    Err(serde::ser::Error::custom(
+                        "no JSON data for unknown union variant",
+                    ))
+                }
+            }
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for EmbedGetEmbedExternalViewOutputDataUnion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let type_str = value
+            .get("$type")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        match type_str {
+            "app.bsky.embed.external#viewArticle" => {
+                let inner: crate::api::app::bsky::EmbedExternalViewArticle =
+                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+                Ok(
+                    EmbedGetEmbedExternalViewOutputDataUnion::EmbedExternalViewArticle(Box::new(
+                        inner,
+                    )),
+                )
+            }
+            "app.bsky.embed.external#viewArticlePublication" => {
+                let inner: crate::api::app::bsky::EmbedExternalViewArticlePublication =
+                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+                Ok(
+                    EmbedGetEmbedExternalViewOutputDataUnion::EmbedExternalViewArticlePublication(
+                        Box::new(inner),
+                    ),
+                )
+            }
+            "app.bsky.embed.external#viewGallery" => {
+                let inner: crate::api::app::bsky::EmbedExternalViewGallery =
+                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+                Ok(
+                    EmbedGetEmbedExternalViewOutputDataUnion::EmbedExternalViewGallery(Box::new(
+                        inner,
+                    )),
+                )
+            }
+            "app.bsky.embed.external#viewLivestream" => {
+                let inner: crate::api::app::bsky::EmbedExternalViewLivestream =
+                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+                Ok(
+                    EmbedGetEmbedExternalViewOutputDataUnion::EmbedExternalViewLivestream(
+                        Box::new(inner),
+                    ),
+                )
+            }
+            _ => Ok(EmbedGetEmbedExternalViewOutputDataUnion::Unknown(
+                crate::api::UnknownUnionVariant {
+                    r#type: type_str.to_string(),
+                    json: Some(value),
+                    cbor: None,
+                },
+            )),
+        }
+    }
+}
+
+impl EmbedGetEmbedExternalViewOutputDataUnion {
+    pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
+        let mut buf = Vec::new();
+        self.encode_cbor(&mut buf)?;
+        Ok(buf)
+    }
+
+    pub fn encode_cbor(&self, buf: &mut Vec<u8>) -> Result<(), crate::cbor::CborError> {
+        match self {
+            EmbedGetEmbedExternalViewOutputDataUnion::EmbedExternalViewArticle(inner) => {
+                inner.encode_cbor(buf)
+            }
+            EmbedGetEmbedExternalViewOutputDataUnion::EmbedExternalViewArticlePublication(
+                inner,
+            ) => inner.encode_cbor(buf),
+            EmbedGetEmbedExternalViewOutputDataUnion::EmbedExternalViewGallery(inner) => {
+                inner.encode_cbor(buf)
+            }
+            EmbedGetEmbedExternalViewOutputDataUnion::EmbedExternalViewLivestream(inner) => {
+                inner.encode_cbor(buf)
+            }
+            EmbedGetEmbedExternalViewOutputDataUnion::Unknown(v) => {
+                if let Some(ref data) = v.cbor {
+                    buf.extend_from_slice(data);
+                    Ok(())
+                } else {
+                    Err(crate::cbor::CborError::InvalidCbor(
+                        "no CBOR data for unknown union variant".into(),
+                    ))
+                }
+            }
+        }
+    }
+
+    pub fn from_cbor(data: &[u8]) -> Result<Self, crate::cbor::CborError> {
+        let mut decoder = crate::cbor::Decoder::new(data);
+        let result = Self::decode_cbor(&mut decoder)?;
+        if !decoder.is_empty() {
+            return Err(crate::cbor::CborError::InvalidCbor("trailing data".into()));
+        }
+        Ok(result)
+    }
+
+    pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
+        // Save position, decode the value, look for $type key.
+        let start = decoder.position();
+        let val = decoder.decode()?;
+        let end = decoder.position();
+        let raw = &decoder.raw_input()[start..end];
+        let entries = match val {
+            crate::cbor::Value::Map(entries) => entries,
+            _ => {
+                return Err(crate::cbor::CborError::InvalidCbor(
+                    "expected map for union".into(),
+                ));
+            }
+        };
+        let type_str = entries
+            .iter()
+            .find(|(k, _)| *k == "$type")
+            .and_then(|(_, v)| match v {
+                crate::cbor::Value::Text(s) => Some(*s),
+                _ => None,
+            })
+            .unwrap_or_default();
+        match type_str {
+            "app.bsky.embed.external#viewArticle" => {
+                let mut dec = crate::cbor::Decoder::new(raw);
+                let inner = crate::api::app::bsky::EmbedExternalViewArticle::decode_cbor(&mut dec)?;
+                Ok(
+                    EmbedGetEmbedExternalViewOutputDataUnion::EmbedExternalViewArticle(Box::new(
+                        inner,
+                    )),
+                )
+            }
+            "app.bsky.embed.external#viewArticlePublication" => {
+                let mut dec = crate::cbor::Decoder::new(raw);
+                let inner =
+                    crate::api::app::bsky::EmbedExternalViewArticlePublication::decode_cbor(
+                        &mut dec,
+                    )?;
+                Ok(
+                    EmbedGetEmbedExternalViewOutputDataUnion::EmbedExternalViewArticlePublication(
+                        Box::new(inner),
+                    ),
+                )
+            }
+            "app.bsky.embed.external#viewGallery" => {
+                let mut dec = crate::cbor::Decoder::new(raw);
+                let inner = crate::api::app::bsky::EmbedExternalViewGallery::decode_cbor(&mut dec)?;
+                Ok(
+                    EmbedGetEmbedExternalViewOutputDataUnion::EmbedExternalViewGallery(Box::new(
+                        inner,
+                    )),
+                )
+            }
+            "app.bsky.embed.external#viewLivestream" => {
+                let mut dec = crate::cbor::Decoder::new(raw);
+                let inner =
+                    crate::api::app::bsky::EmbedExternalViewLivestream::decode_cbor(&mut dec)?;
+                Ok(
+                    EmbedGetEmbedExternalViewOutputDataUnion::EmbedExternalViewLivestream(
+                        Box::new(inner),
+                    ),
+                )
+            }
+            _ => Ok(EmbedGetEmbedExternalViewOutputDataUnion::Unknown(
+                crate::api::UnknownUnionVariant {
+                    r#type: type_str.to_string(),
+                    json: None,
+                    cbor: Some(raw.to_vec()),
+                },
+            )),
+        }
+    }
+}
+
+/// EmbedGetEmbedExternalView — Resolve one AT-URI record into the data needed to render an enhanced external embed. The records are validated against the requested `url` before any view is built. When validation passes, returns `data`, `associatedRefs` (strongRefs to embed into a post's external.associatedRefs) and the raw `associatedRecords`, plus a legacy `view` for Standard.site records only. When validation fails, only `unverifiedAssociatedRefs` and `unverifiedAssociatedRecords` are returned and no view or data is built. The response is empty (`{}`) when no record URI was usable or the record could not be resolved; clients should fall back to their own link-card rendering in that case and skip writing strongRefs to the post.
 pub async fn embed_get_embed_external_view(
     client: &crate::xrpc::Client,
     params: &EmbedGetEmbedExternalViewParams,

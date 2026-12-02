@@ -1816,7 +1816,7 @@ impl<'a> NotificationDefsPreferencesCborView<'a> {
 }
 
 /// NotificationDefsRecordDeleted object from app.bsky.notification.defs.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationDefsRecordDeleted {
     /// Extra fields not defined in the schema (JSON).

@@ -10,6 +10,9 @@ pub struct FeedGetQuotesParams {
     pub cursor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
+    /// Ordering of results. 'latest' (default when unset) is newest first; 'top' orders quotes by their like count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<String>,
     /// Reference (AT-URI) of post record
     pub uri: String,
 }

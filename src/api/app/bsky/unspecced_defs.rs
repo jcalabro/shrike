@@ -2370,7 +2370,7 @@ impl<'a> UnspeccedDefsThreadItemBlockedCborView<'a> {
 }
 
 /// UnspeccedDefsThreadItemNoUnauthenticated object from app.bsky.unspecced.defs.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnspeccedDefsThreadItemNoUnauthenticated {
     /// Extra fields not defined in the schema (JSON).
@@ -2531,7 +2531,7 @@ impl<'a> UnspeccedDefsThreadItemNoUnauthenticatedCborView<'a> {
 }
 
 /// UnspeccedDefsThreadItemNotFound object from app.bsky.unspecced.defs.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnspeccedDefsThreadItemNotFound {
     /// Extra fields not defined in the schema (JSON).

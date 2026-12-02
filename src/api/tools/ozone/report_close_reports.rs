@@ -3,13 +3,28 @@
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReportCloseReportsInput {
+    /// Optional existing moderation event that closes reports. It must target the exact subject or its owning account; account-wide closure requires an account event. The event is linked to each closed report and may predate the report. The link does not imply the action is still in effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_event_id: Option<i64>,
+    /// Reports of these types (fully qualified reason NSIDs) are excluded from closure and left unchanged. When omitted or empty, no report types are excluded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_report_types: Vec<String>,
+    /// If true, also close reports on all subjects owned by the account, including records, messages, and conversations. Only valid when subject is an account DID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_all_owned: Option<bool>,
     /// Optional moderator-only note recorded on each close activity. Not visible to reporters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub internal_note: Option<String>,
     /// Set true when this action is triggered by an automated process. Defaults to false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_automated: Option<bool>,
-    /// If specified, only reports of the given report types (fully qualified reason NSIDs) are closed. When omitted, all non-closed reports on the subject are targeted.
+    /// Optional metadata for the report activities. Lifecycle and resolution fields are controlled by the service.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub meta: serde_json::Value,
+    /// An explicitly targeted report in the requested subject scope. It is included even if assigned, escalated, or not in reportTypes; excludedReportTypes still applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_id: Option<i64>,
+    /// If nonempty, eligible reports of the given report types (fully qualified reason NSIDs) are closed, in addition to reportId. When omitted or empty, all eligible reports in the requested subject scope are targeted, except excludedReportTypes. Assigned, escalated, and actively assigned reports are excluded unless explicitly targeted by reportId.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub report_types: Vec<String>,
     /// Subject DID (account-level reports) or AT-URI (record-level reports) whose reports should be closed.
@@ -32,7 +47,7 @@ pub struct ReportCloseReportsOutput {
     pub extra: std::collections::HashMap<String, serde_json::Value>,
 }
 
-/// ReportCloseReports — Close all reports on a subject matching the given criteria. Reports whose current status does not permit a transition to closed are skipped silently. Intended for automated flows that resolve reports without taking action on the subject.
+/// ReportCloseReports — Close eligible reports on a subject matching the given criteria, optionally linking an existing moderation action. Assigned, escalated, and actively assigned reports are excluded unless explicitly targeted by reportId. Reports whose current status does not permit a transition to closed are skipped silently.
 pub async fn report_close_reports(
     client: &crate::xrpc::Client,
     input: &ReportCloseReportsInput,

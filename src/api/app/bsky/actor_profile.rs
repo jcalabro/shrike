@@ -28,11 +28,15 @@ pub struct ActorProfile {
     /// Self-label values, specific to the Bluesky application, on the overall account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<ActorProfileLabelsUnion>,
+    /// Links shown on the profile, in display order. Each ref points to an app.bsky.actor.link record in this repo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<crate::api::com::atproto::RepoStrongRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_post: Option<crate::api::com::atproto::RepoStrongRef>,
     /// Free-form pronouns text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pronouns: Option<String>,
+    /// Deprecated: use links instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub website: Option<String>,
     /// Extra fields not defined in the schema (JSON).
@@ -191,6 +195,9 @@ impl ActorProfile {
         if self.extra_cbor.is_empty() {
             // Fast path: no extra fields to merge.
             let mut count = 1u64;
+            if !self.links.is_empty() {
+                count += 1;
+            }
             if self.avatar.is_some() {
                 count += 1;
             }
@@ -224,6 +231,13 @@ impl ActorProfile {
             crate::cbor::Encoder::new(&mut *buf).encode_map_header(count)?;
             crate::cbor::Encoder::new(&mut *buf).encode_text("$type")?;
             crate::cbor::Encoder::new(&mut *buf).encode_text(&self.r#type)?;
+            if !self.links.is_empty() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("links")?;
+                crate::cbor::Encoder::new(&mut *buf).encode_array_header(self.links.len() as u64)?;
+                for item in &self.links {
+                    item.encode_cbor(buf)?;
+                }
+            }
             if self.avatar.is_some() {
                 crate::cbor::Encoder::new(&mut *buf).encode_text("avatar")?;
                 if let Some(ref val) = self.avatar {
@@ -291,6 +305,14 @@ impl ActorProfile {
                 let mut vbuf = Vec::new();
                 crate::cbor::Encoder::new(&mut vbuf).encode_text(&self.r#type)?;
                 pairs.push(("$type", vbuf));
+            }
+            if !self.links.is_empty() {
+                let mut vbuf = Vec::new();
+                crate::cbor::Encoder::new(&mut vbuf).encode_array_header(self.links.len() as u64)?;
+                for item in &self.links {
+                    item.encode_cbor(&mut vbuf)?;
+                }
+                pairs.push(("links", vbuf));
             }
             if self.avatar.is_some() {
                 let mut vbuf = Vec::new();
@@ -386,6 +408,7 @@ impl ActorProfile {
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
         let mut field_type: Option<String> = None;
+        let mut field_links: Vec<crate::api::com::atproto::RepoStrongRef> = Vec::new();
         let mut field_avatar: Option<crate::api::Blob> = None;
         let mut field_banner: Option<crate::api::Blob> = None;
         let mut field_labels: Option<ActorProfileLabelsUnion> = None;
@@ -408,6 +431,18 @@ impl ActorProfile {
                         field_type = Some(s.to_string());
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "links" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Array(items) = value {
+                        for item in items {
+                            field_links.push(
+                                crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
+                            );
+                        }
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
                     }
                 }
                 "avatar" => {
@@ -494,6 +529,7 @@ impl ActorProfile {
 
         Ok(ActorProfile {
             r#type: field_type.unwrap_or_else(|| "app.bsky.actor.profile".to_string()),
+            links: field_links,
             avatar: field_avatar,
             banner: field_banner,
             labels: field_labels,
@@ -519,6 +555,7 @@ impl ActorProfile {
         };
 
         let mut field_type: Option<String> = None;
+        let mut field_links: Vec<crate::api::com::atproto::RepoStrongRef> = Vec::new();
         let mut field_avatar: Option<crate::api::Blob> = None;
         let mut field_banner: Option<crate::api::Blob> = None;
         let mut field_labels: Option<ActorProfileLabelsUnion> = None;
@@ -539,6 +576,17 @@ impl ActorProfile {
                         field_type = Some(s.to_string());
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "links" => {
+                    if let crate::cbor::Value::Array(items) = value {
+                        for item in items {
+                            field_links.push(
+                                crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
+                            );
+                        }
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
                     }
                 }
                 "avatar" => {
@@ -613,6 +661,7 @@ impl ActorProfile {
 
         Ok(ActorProfile {
             r#type: field_type.unwrap_or_else(|| "app.bsky.actor.profile".to_string()),
+            links: field_links,
             avatar: field_avatar,
             banner: field_banner,
             labels: field_labels,
@@ -633,6 +682,7 @@ impl ActorProfile {
 #[derive(Debug)]
 pub struct ActorProfileCborView<'a> {
     pub r#type: &'a str,
+    pub links: Vec<crate::api::com::atproto::RepoStrongRef>,
     pub avatar: Option<crate::api::Blob>,
     pub banner: Option<crate::api::Blob>,
     pub labels: Option<ActorProfileLabelsUnion>,
@@ -659,6 +709,7 @@ impl<'a> ActorProfileCborView<'a> {
     pub fn to_owned(&self) -> Result<ActorProfile, crate::cbor::CborError> {
         Ok(ActorProfile {
             r#type: self.r#type.to_owned(),
+            links: self.links.clone(),
             avatar: self.avatar.clone(),
             banner: self.banner.clone(),
             labels: self.labels.clone(),
@@ -695,6 +746,7 @@ impl<'a> ActorProfileCborView<'a> {
     ) -> Result<Self, crate::cbor::CborError> {
         let start = decoder.position();
         let mut field_type: Option<&'a str> = None;
+        let mut field_links: Vec<crate::api::com::atproto::RepoStrongRef> = Vec::new();
         let mut field_avatar: Option<crate::api::Blob> = None;
         let mut field_banner: Option<crate::api::Blob> = None;
         let mut field_labels: Option<ActorProfileLabelsUnion> = None;
@@ -712,6 +764,19 @@ impl<'a> ActorProfileCborView<'a> {
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x65\x24\x74\x79\x70\x65", |decoder| {
             field_type = Some(decoder.text()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x6c\x69\x6e\x6b\x73", |decoder| {
+            let value = decoder.decode()?;
+            if let crate::cbor::Value::Array(items) = value {
+                for item in items {
+                    field_links.push(crate::api::com::atproto::RepoStrongRef::from_cbor_value(
+                        item,
+                    )?);
+                }
+            } else {
+                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            }
             Ok(())
         })?;
         entries.try_field(b"\x66\x61\x76\x61\x74\x61\x72", |decoder| {
@@ -782,6 +847,18 @@ impl<'a> ActorProfileCborView<'a> {
                 b"$type" => {
                     field_type = Some(decoder.text()?);
                 }
+                b"links" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Array(items) = value {
+                        for item in items {
+                            field_links.push(
+                                crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
+                            );
+                        }
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    }
+                }
                 b"avatar" => {
                     let value = decoder.decode()?;
                     let raw = crate::cbor::encode_value(&value)?;
@@ -844,6 +921,7 @@ impl<'a> ActorProfileCborView<'a> {
         drop(entries);
         Ok(Self {
             r#type: field_type.unwrap_or("app.bsky.actor.profile"),
+            links: field_links,
             avatar: field_avatar,
             banner: field_banner,
             labels: field_labels,

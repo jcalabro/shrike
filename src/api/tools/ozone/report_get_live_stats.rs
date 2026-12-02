@@ -24,7 +24,7 @@ pub struct ReportGetLiveStatsOutput {
     pub extra: std::collections::HashMap<String, serde_json::Value>,
 }
 
-/// ReportGetLiveStats — Get live report statistics from the past 24 hours. Filter by queue, moderator, or report type. Omit all parameters for aggregate stats.
+/// ReportGetLiveStats — Get live report statistics for the current UTC calendar day. Filter by queue, moderator, or report type. Omit all parameters for aggregate stats.
 pub async fn report_get_live_stats(
     client: &crate::xrpc::Client,
     params: &ReportGetLiveStatsParams,

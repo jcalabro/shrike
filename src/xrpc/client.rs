@@ -408,6 +408,17 @@ impl Client {
         nsid: &str,
         input: &I,
     ) -> Result<O, Error> {
+        self.procedure_with_params(nsid, &(), input).await
+    }
+
+    /// Execute an XRPC procedure (POST) with query parameters, JSON input, and JSON output.
+    pub async fn procedure_with_params<P: Serialize + ?Sized, I: Serialize, O: DeserializeOwned>(
+        &self,
+        nsid: &str,
+        params: &P,
+        input: &I,
+    ) -> Result<O, Error> {
+        let query_pairs = crate::outbound::query_pairs(params)?;
         let url = self.xrpc_url(nsid);
         let bearer = self.bearer().await;
         let body = serde_json::to_vec(input)?;
@@ -426,11 +437,14 @@ impl Client {
                 crate::platform::sleep(delay).await;
             }
 
-            let rb = self
+            let mut rb = self
                 .http
                 .post(&url)
                 .header("Content-Type", "application/json")
                 .body(body.clone());
+            if !query_pairs.is_empty() {
+                rb = rb.query(&query_pairs);
+            }
             let rb = crate::outbound::apply_user_agent(rb);
             let rb = self.apply_auth(rb, bearer.as_deref());
 
@@ -488,6 +502,19 @@ impl Client {
         body: Vec<u8>,
         content_type: &str,
     ) -> Result<serde_json::Value, Error> {
+        self.procedure_raw_with_params(nsid, &(), body, content_type)
+            .await
+    }
+
+    /// Execute an XRPC procedure with query parameters and a raw binary body (POST).
+    pub async fn procedure_raw_with_params<P: Serialize + ?Sized>(
+        &self,
+        nsid: &str,
+        params: &P,
+        body: Vec<u8>,
+        content_type: &str,
+    ) -> Result<serde_json::Value, Error> {
+        let query_pairs = crate::outbound::query_pairs(params)?;
         let url = self.xrpc_url(nsid);
         let bearer = self.bearer().await;
         let max_retries = self.retry.max_retries;
@@ -505,11 +532,14 @@ impl Client {
                 crate::platform::sleep(delay).await;
             }
 
-            let rb = self
+            let mut rb = self
                 .http
                 .post(&url)
                 .header("Content-Type", content_type)
                 .body(body.clone());
+            if !query_pairs.is_empty() {
+                rb = rb.query(&query_pairs);
+            }
             let rb = crate::outbound::apply_user_agent(rb);
             let rb = self.apply_auth(rb, bearer.as_deref());
 

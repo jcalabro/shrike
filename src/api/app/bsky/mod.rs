@@ -74,6 +74,17 @@ pub use actor_get_suggestions::*;
     clippy::enum_variant_names,
     clippy::match_single_binding
 )]
+mod actor_link;
+pub use actor_link::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
 mod actor_profile;
 pub use actor_profile::*;
 
@@ -208,6 +219,105 @@ pub use bookmark_delete_bookmark::*;
 )]
 mod bookmark_get_bookmarks;
 pub use bookmark_get_bookmarks::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod bsky_auth_create_posts;
+pub use bsky_auth_create_posts::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod bsky_auth_delete_content;
+pub use bsky_auth_delete_content::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod bsky_auth_full_app;
+pub use bsky_auth_full_app::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod bsky_auth_manage_feed_declarations;
+pub use bsky_auth_manage_feed_declarations::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod bsky_auth_manage_labeler_service;
+pub use bsky_auth_manage_labeler_service::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod bsky_auth_manage_moderation;
+pub use bsky_auth_manage_moderation::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod bsky_auth_manage_notifications;
+pub use bsky_auth_manage_notifications::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod bsky_auth_manage_profile;
+pub use bsky_auth_manage_profile::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod bsky_auth_view_all;
+pub use bsky_auth_view_all::*;
 
 #[allow(
     clippy::unwrap_used,
@@ -593,6 +703,17 @@ pub use feed_get_list_feed::*;
 )]
 mod feed_get_post_thread;
 pub use feed_get_post_thread::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod feed_get_post_versions;
+pub use feed_get_post_versions::*;
 
 #[allow(
     clippy::unwrap_used,
@@ -1163,6 +1284,17 @@ pub use notification_defs::*;
     clippy::enum_variant_names,
     clippy::match_single_binding
 )]
+mod notification_get_grouped_notifications;
+pub use notification_get_grouped_notifications::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
 mod notification_get_preferences;
 pub use notification_get_preferences::*;
 
@@ -1297,6 +1429,116 @@ pub use unspecced_defs::*;
 )]
 mod unspecced_get_age_assurance_state;
 pub use unspecced_get_age_assurance_state::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod unspecced_get_atmosphere_activity_recommendations;
+pub use unspecced_get_atmosphere_activity_recommendations::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod unspecced_get_atmosphere_apps;
+pub use unspecced_get_atmosphere_apps::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod unspecced_get_atmosphere_explore_article_recommendations;
+pub use unspecced_get_atmosphere_explore_article_recommendations::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod unspecced_get_atmosphere_explore_gallery_recommendations;
+pub use unspecced_get_atmosphere_explore_gallery_recommendations::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod unspecced_get_atmosphere_explore_tab;
+pub use unspecced_get_atmosphere_explore_tab::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod unspecced_get_atmosphere_recommended_activity;
+pub use unspecced_get_atmosphere_recommended_activity::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod unspecced_get_atmosphere_record_view;
+pub use unspecced_get_atmosphere_record_view::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod unspecced_get_atmosphere_record_views;
+pub use unspecced_get_atmosphere_record_views::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod unspecced_get_atmosphere_timeline;
+pub use unspecced_get_atmosphere_timeline::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod unspecced_get_atmosphere_timeline_v2;
+pub use unspecced_get_atmosphere_timeline_v2::*;
 
 #[allow(
     clippy::unwrap_used,

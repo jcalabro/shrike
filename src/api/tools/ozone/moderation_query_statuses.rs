@@ -47,21 +47,12 @@ pub struct ModerationQueryStatusesParams {
     pub last_reviewed_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
-    /// If specified, only subjects that belong to an account that has at least this many suspensions will be returned.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_account_suspend_count: Option<i64>,
     /// If specified, only subjects that have priority score value above the given value will be returned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_priority_score: Option<i64>,
-    /// If specified, only subjects that belong to an account that has at least this many reported records will be returned.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_reported_records_count: Option<i64>,
     /// If specified, only subjects that belong to an account that has at least this many active strikes will be returned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_strike_count: Option<i64>,
-    /// If specified, only subjects that belong to an account that has at least this many taken down records will be returned.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_takendown_records_count: Option<i64>,
     /// When set to true, only muted subjects and reporters will be returned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only_muted: Option<bool>,
@@ -91,6 +82,7 @@ pub struct ModerationQueryStatusesParams {
     pub reviewed_before: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_direction: Option<String>,
+    /// The reportedRecordsCount and takendownRecordsCount values are deprecated and use lastReportedAt instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_field: Option<String>,
     /// The subject to get the status for.

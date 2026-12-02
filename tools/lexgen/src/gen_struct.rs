@@ -145,11 +145,19 @@ fn gen_struct_body(
     let mut out = String::new();
     let mut extras: Vec<String> = Vec::new();
 
-    writeln!(
-        out,
-        "#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]"
-    )
-    .ok();
+    if obj.properties.is_empty() && record_nsid.is_none() {
+        writeln!(
+            out,
+            "#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]"
+        )
+        .ok();
+    } else {
+        writeln!(
+            out,
+            "#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]"
+        )
+        .ok();
+    }
     writeln!(out, "#[serde(rename_all = \"camelCase\")]").ok();
     writeln!(out, "pub struct {type_name} {{").ok();
 

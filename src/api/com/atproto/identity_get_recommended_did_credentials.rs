@@ -8,7 +8,9 @@ pub struct IdentityGetRecommendedDidCredentialsOutput {
     /// Recommended rotation keys for PLC dids. Should be undefined (or ignored) for did:webs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rotation_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub services: serde_json::Value,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub verification_methods: serde_json::Value,
     /// Extra fields not defined in the schema.
     #[serde(flatten)]

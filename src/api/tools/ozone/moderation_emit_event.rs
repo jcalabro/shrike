@@ -1217,16 +1217,28 @@ pub async fn moderation_emit_event(
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModerationEmitEventReportAction {
-    /// Target ALL reports on the subject
+    /// Target ALL reports on the subject. Excludes assigned and escalated reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all: Option<bool>,
+    /// Target all eligible reports on the account and its owned subjects, including records, messages, and conversations. Only valid for account subjects and events that close reports. Excludes assigned, escalated, and actively assigned reports unless explicitly targeted by ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_owned: Option<bool>,
     /// Target specific report IDs
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ids: Vec<i64>,
+    /// Set true when the report activities are created by an automated process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_automated: Option<bool>,
     /// Note to send to reporter(s) when actioning their report
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// Target reports matching these report types on the subject (fully qualified NSIDs)
+    /// Expands report targeting to include owned subjects of these types. Requires event subject to be an account. Mutually exclusive with `subjects`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subject_types: Vec<String>,
+    /// Expands report targeting to include additional subjects. Requires event subject to be an account. Mutually exclusive with `subjectTypes`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subjects: Vec<ModerationEmitEventReportActionSubjectsUnion>,
+    /// Target reports matching these report types on the subject (fully qualified NSIDs). Excludes assigned and escalated reports.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub types: Vec<String>,
     /// Extra fields not defined in the schema (JSON).
@@ -1235,6 +1247,166 @@ pub struct ModerationEmitEventReportAction {
     /// Extra fields not defined in the schema (CBOR).
     #[serde(skip)]
     pub extra_cbor: Vec<(String, Vec<u8>)>,
+}
+
+/// ModerationEmitEventReportActionSubjectsUnion is a union type.
+#[derive(Debug, Clone)]
+pub enum ModerationEmitEventReportActionSubjectsUnion {
+    AdminDefsRepoRef(Box<crate::api::com::atproto::AdminDefsRepoRef>),
+    RepoStrongRef(Box<crate::api::com::atproto::RepoStrongRef>),
+    Unknown(crate::api::UnknownUnionVariant),
+}
+
+impl serde::Serialize for ModerationEmitEventReportActionSubjectsUnion {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            ModerationEmitEventReportActionSubjectsUnion::AdminDefsRepoRef(inner) => {
+                let mut map =
+                    serde_json::to_value(inner.as_ref()).map_err(serde::ser::Error::custom)?;
+                if let serde_json::Value::Object(ref mut m) = map {
+                    m.insert(
+                        "$type".to_string(),
+                        serde_json::Value::String("com.atproto.admin.defs#repoRef".to_string()),
+                    );
+                }
+                map.serialize(serializer)
+            }
+            ModerationEmitEventReportActionSubjectsUnion::RepoStrongRef(inner) => {
+                let mut map =
+                    serde_json::to_value(inner.as_ref()).map_err(serde::ser::Error::custom)?;
+                if let serde_json::Value::Object(ref mut m) = map {
+                    m.insert(
+                        "$type".to_string(),
+                        serde_json::Value::String("com.atproto.repo.strongRef".to_string()),
+                    );
+                }
+                map.serialize(serializer)
+            }
+            ModerationEmitEventReportActionSubjectsUnion::Unknown(v) => {
+                if let Some(ref j) = v.json {
+                    j.serialize(serializer)
+                } else {
+                    Err(serde::ser::Error::custom(
+                        "no JSON data for unknown union variant",
+                    ))
+                }
+            }
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ModerationEmitEventReportActionSubjectsUnion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let type_str = value
+            .get("$type")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        match type_str {
+            "com.atproto.admin.defs#repoRef" => {
+                let inner: crate::api::com::atproto::AdminDefsRepoRef =
+                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+                Ok(ModerationEmitEventReportActionSubjectsUnion::AdminDefsRepoRef(Box::new(inner)))
+            }
+            "com.atproto.repo.strongRef" | "com.atproto.repo.strongRef#main" => {
+                let inner: crate::api::com::atproto::RepoStrongRef =
+                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+                Ok(ModerationEmitEventReportActionSubjectsUnion::RepoStrongRef(
+                    Box::new(inner),
+                ))
+            }
+            _ => Ok(ModerationEmitEventReportActionSubjectsUnion::Unknown(
+                crate::api::UnknownUnionVariant {
+                    r#type: type_str.to_string(),
+                    json: Some(value),
+                    cbor: None,
+                },
+            )),
+        }
+    }
+}
+
+impl ModerationEmitEventReportActionSubjectsUnion {
+    pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
+        let mut buf = Vec::new();
+        self.encode_cbor(&mut buf)?;
+        Ok(buf)
+    }
+
+    pub fn encode_cbor(&self, buf: &mut Vec<u8>) -> Result<(), crate::cbor::CborError> {
+        match self {
+            ModerationEmitEventReportActionSubjectsUnion::AdminDefsRepoRef(inner) => {
+                inner.encode_cbor(buf)
+            }
+            ModerationEmitEventReportActionSubjectsUnion::RepoStrongRef(inner) => {
+                inner.encode_cbor(buf)
+            }
+            ModerationEmitEventReportActionSubjectsUnion::Unknown(v) => {
+                if let Some(ref data) = v.cbor {
+                    buf.extend_from_slice(data);
+                    Ok(())
+                } else {
+                    Err(crate::cbor::CborError::InvalidCbor(
+                        "no CBOR data for unknown union variant".into(),
+                    ))
+                }
+            }
+        }
+    }
+
+    pub fn from_cbor(data: &[u8]) -> Result<Self, crate::cbor::CborError> {
+        let mut decoder = crate::cbor::Decoder::new(data);
+        let result = Self::decode_cbor(&mut decoder)?;
+        if !decoder.is_empty() {
+            return Err(crate::cbor::CborError::InvalidCbor("trailing data".into()));
+        }
+        Ok(result)
+    }
+
+    pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
+        // Save position, decode the value, look for $type key.
+        let start = decoder.position();
+        let val = decoder.decode()?;
+        let end = decoder.position();
+        let raw = &decoder.raw_input()[start..end];
+        let entries = match val {
+            crate::cbor::Value::Map(entries) => entries,
+            _ => {
+                return Err(crate::cbor::CborError::InvalidCbor(
+                    "expected map for union".into(),
+                ));
+            }
+        };
+        let type_str = entries
+            .iter()
+            .find(|(k, _)| *k == "$type")
+            .and_then(|(_, v)| match v {
+                crate::cbor::Value::Text(s) => Some(*s),
+                _ => None,
+            })
+            .unwrap_or_default();
+        match type_str {
+            "com.atproto.admin.defs#repoRef" => {
+                let mut dec = crate::cbor::Decoder::new(raw);
+                let inner = crate::api::com::atproto::AdminDefsRepoRef::decode_cbor(&mut dec)?;
+                Ok(ModerationEmitEventReportActionSubjectsUnion::AdminDefsRepoRef(Box::new(inner)))
+            }
+            "com.atproto.repo.strongRef" | "com.atproto.repo.strongRef#main" => {
+                let mut dec = crate::cbor::Decoder::new(raw);
+                let inner = crate::api::com::atproto::RepoStrongRef::decode_cbor(&mut dec)?;
+                Ok(ModerationEmitEventReportActionSubjectsUnion::RepoStrongRef(
+                    Box::new(inner),
+                ))
+            }
+            _ => Ok(ModerationEmitEventReportActionSubjectsUnion::Unknown(
+                crate::api::UnknownUnionVariant {
+                    r#type: type_str.to_string(),
+                    json: None,
+                    cbor: Some(raw.to_vec()),
+                },
+            )),
+        }
+    }
 }
 
 impl ModerationEmitEventReportAction {
@@ -1258,6 +1430,18 @@ impl ModerationEmitEventReportAction {
                 count += 1;
             }
             if !self.types.is_empty() {
+                count += 1;
+            }
+            if self.all_owned.is_some() {
+                count += 1;
+            }
+            if !self.subjects.is_empty() {
+                count += 1;
+            }
+            if self.is_automated.is_some() {
+                count += 1;
+            }
+            if !self.subject_types.is_empty() {
                 count += 1;
             }
             crate::cbor::Encoder::new(&mut *buf).encode_map_header(count)?;
@@ -1284,6 +1468,34 @@ impl ModerationEmitEventReportAction {
                 crate::cbor::Encoder::new(&mut *buf).encode_text("types")?;
                 crate::cbor::Encoder::new(&mut *buf).encode_array_header(self.types.len() as u64)?;
                 for item in &self.types {
+                    crate::cbor::Encoder::new(&mut *buf).encode_text(item)?;
+                }
+            }
+            if self.all_owned.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("allOwned")?;
+                if let Some(ref val) = self.all_owned {
+                    crate::cbor::Encoder::new(&mut *buf).encode_bool(*val)?;
+                }
+            }
+            if !self.subjects.is_empty() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("subjects")?;
+                crate::cbor::Encoder::new(&mut *buf)
+                    .encode_array_header(self.subjects.len() as u64)?;
+                for item in &self.subjects {
+                    item.encode_cbor(buf)?;
+                }
+            }
+            if self.is_automated.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("isAutomated")?;
+                if let Some(ref val) = self.is_automated {
+                    crate::cbor::Encoder::new(&mut *buf).encode_bool(*val)?;
+                }
+            }
+            if !self.subject_types.is_empty() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("subjectTypes")?;
+                crate::cbor::Encoder::new(&mut *buf)
+                    .encode_array_header(self.subject_types.len() as u64)?;
+                for item in &self.subject_types {
                     crate::cbor::Encoder::new(&mut *buf).encode_text(item)?;
                 }
             }
@@ -1320,6 +1532,38 @@ impl ModerationEmitEventReportAction {
                 }
                 pairs.push(("types", vbuf));
             }
+            if self.all_owned.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.all_owned {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_bool(*val)?;
+                }
+                pairs.push(("allOwned", vbuf));
+            }
+            if !self.subjects.is_empty() {
+                let mut vbuf = Vec::new();
+                crate::cbor::Encoder::new(&mut vbuf)
+                    .encode_array_header(self.subjects.len() as u64)?;
+                for item in &self.subjects {
+                    item.encode_cbor(&mut vbuf)?;
+                }
+                pairs.push(("subjects", vbuf));
+            }
+            if self.is_automated.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.is_automated {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_bool(*val)?;
+                }
+                pairs.push(("isAutomated", vbuf));
+            }
+            if !self.subject_types.is_empty() {
+                let mut vbuf = Vec::new();
+                crate::cbor::Encoder::new(&mut vbuf)
+                    .encode_array_header(self.subject_types.len() as u64)?;
+                for item in &self.subject_types {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_text(item)?;
+                }
+                pairs.push(("subjectTypes", vbuf));
+            }
             for (k, v) in &self.extra_cbor {
                 pairs.push((k.as_str(), v.clone()));
             }
@@ -1347,6 +1591,10 @@ impl ModerationEmitEventReportAction {
         let mut field_ids: Vec<i64> = Vec::new();
         let mut field_note: Option<String> = None;
         let mut field_types: Vec<String> = Vec::new();
+        let mut field_all_owned: Option<bool> = None;
+        let mut field_subjects: Vec<ModerationEmitEventReportActionSubjectsUnion> = Vec::new();
+        let mut field_is_automated: Option<bool> = None;
+        let mut field_subject_types: Vec<String> = Vec::new();
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
@@ -1408,6 +1656,54 @@ impl ModerationEmitEventReportAction {
                         return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
                     }
                 }
+                "allOwned" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Bool(b) = value {
+                        field_all_owned = Some(b);
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
+                    }
+                }
+                "subjects" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Array(items) = value {
+                        for item in items {
+                            let raw = crate::cbor::encode_value(&item)?;
+                            let mut dec = crate::cbor::Decoder::new(&raw);
+                            field_subjects.push(
+                                ModerationEmitEventReportActionSubjectsUnion::decode_cbor(
+                                    &mut dec,
+                                )?,
+                            );
+                        }
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    }
+                }
+                "isAutomated" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Bool(b) = value {
+                        field_is_automated = Some(b);
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
+                    }
+                }
+                "subjectTypes" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Array(items) = value {
+                        for item in items {
+                            if let crate::cbor::Value::Text(s) = item {
+                                field_subject_types.push(s.to_string());
+                            } else {
+                                return Err(crate::cbor::CborError::InvalidCbor(
+                                    "expected text in array".into(),
+                                ));
+                            }
+                        }
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    }
+                }
                 _ => {
                     let value = decoder.decode()?;
                     let raw = crate::cbor::encode_value(&value)?;
@@ -1424,6 +1720,10 @@ impl ModerationEmitEventReportAction {
             ids: field_ids,
             note: field_note,
             types: field_types,
+            all_owned: field_all_owned,
+            subjects: field_subjects,
+            is_automated: field_is_automated,
+            subject_types: field_subject_types,
             extra: std::collections::HashMap::new(),
             extra_cbor,
         })
@@ -1442,6 +1742,10 @@ impl ModerationEmitEventReportAction {
         let mut field_ids: Vec<i64> = Vec::new();
         let mut field_note: Option<String> = None;
         let mut field_types: Vec<String> = Vec::new();
+        let mut field_all_owned: Option<bool> = None;
+        let mut field_subjects: Vec<ModerationEmitEventReportActionSubjectsUnion> = Vec::new();
+        let mut field_is_automated: Option<bool> = None;
+        let mut field_subject_types: Vec<String> = Vec::new();
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         for (key, value) in entries {
@@ -1498,6 +1802,50 @@ impl ModerationEmitEventReportAction {
                         return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
                     }
                 }
+                "allOwned" => {
+                    if let crate::cbor::Value::Bool(b) = value {
+                        field_all_owned = Some(b);
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
+                    }
+                }
+                "subjects" => {
+                    if let crate::cbor::Value::Array(items) = value {
+                        for item in items {
+                            let raw = crate::cbor::encode_value(&item)?;
+                            let mut dec = crate::cbor::Decoder::new(&raw);
+                            field_subjects.push(
+                                ModerationEmitEventReportActionSubjectsUnion::decode_cbor(
+                                    &mut dec,
+                                )?,
+                            );
+                        }
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    }
+                }
+                "isAutomated" => {
+                    if let crate::cbor::Value::Bool(b) = value {
+                        field_is_automated = Some(b);
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
+                    }
+                }
+                "subjectTypes" => {
+                    if let crate::cbor::Value::Array(items) = value {
+                        for item in items {
+                            if let crate::cbor::Value::Text(s) = item {
+                                field_subject_types.push(s.to_string());
+                            } else {
+                                return Err(crate::cbor::CborError::InvalidCbor(
+                                    "expected text in array".into(),
+                                ));
+                            }
+                        }
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    }
+                }
                 _ => {
                     let raw = crate::cbor::encode_value(&value)?;
                     extra_cbor.push((key.to_string(), raw));
@@ -1510,6 +1858,10 @@ impl ModerationEmitEventReportAction {
             ids: field_ids,
             note: field_note,
             types: field_types,
+            all_owned: field_all_owned,
+            subjects: field_subjects,
+            is_automated: field_is_automated,
+            subject_types: field_subject_types,
             extra: std::collections::HashMap::new(),
             extra_cbor,
         })
@@ -1523,6 +1875,10 @@ pub struct ModerationEmitEventReportActionCborView<'a> {
     pub ids: Vec<i64>,
     pub note: Option<&'a str>,
     pub types: Vec<String>,
+    pub all_owned: Option<bool>,
+    pub subjects: Vec<ModerationEmitEventReportActionSubjectsUnion>,
+    pub is_automated: Option<bool>,
+    pub subject_types: Vec<String>,
     pub extra_cbor: Vec<(&'a str, &'a [u8])>,
     raw_cbor: &'a [u8],
 }
@@ -1542,6 +1898,10 @@ impl<'a> ModerationEmitEventReportActionCborView<'a> {
             ids: self.ids.clone(),
             note: self.note.as_ref().map(|value| (*value).to_owned()),
             types: self.types.clone(),
+            all_owned: self.all_owned,
+            subjects: self.subjects.clone(),
+            is_automated: self.is_automated,
+            subject_types: self.subject_types.clone(),
             extra: std::collections::HashMap::new(),
             extra_cbor: self
                 .extra_cbor
@@ -1563,6 +1923,10 @@ impl<'a> ModerationEmitEventReportActionCborView<'a> {
         let mut field_ids: Vec<i64> = Vec::new();
         let mut field_note: Option<&'a str> = None;
         let mut field_types: Vec<String> = Vec::new();
+        let mut field_all_owned: Option<bool> = None;
+        let mut field_subjects: Vec<ModerationEmitEventReportActionSubjectsUnion> = Vec::new();
+        let mut field_is_automated: Option<bool> = None;
+        let mut field_subject_types: Vec<String> = Vec::new();
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x63\x61\x6c\x6c", |decoder| {
@@ -1620,6 +1984,62 @@ impl<'a> ModerationEmitEventReportActionCborView<'a> {
             }
             Ok(())
         })?;
+        entries.try_field(b"\x68\x61\x6c\x6c\x4f\x77\x6e\x65\x64", |decoder| {
+            let value = decoder.decode()?;
+            if let crate::cbor::Value::Bool(b) = value {
+                field_all_owned = Some(b);
+            } else {
+                return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x68\x73\x75\x62\x6a\x65\x63\x74\x73", |decoder| {
+            let value = decoder.decode()?;
+            if let crate::cbor::Value::Array(items) = value {
+                for item in items {
+                    let raw = crate::cbor::encode_value(&item)?;
+                    let mut dec = crate::cbor::Decoder::new(&raw);
+                    field_subjects.push(ModerationEmitEventReportActionSubjectsUnion::decode_cbor(
+                        &mut dec,
+                    )?);
+                }
+            } else {
+                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            }
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x69\x73\x41\x75\x74\x6f\x6d\x61\x74\x65\x64",
+            |decoder| {
+                let value = decoder.decode()?;
+                if let crate::cbor::Value::Bool(b) = value {
+                    field_is_automated = Some(b);
+                } else {
+                    return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
+                }
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6c\x73\x75\x62\x6a\x65\x63\x74\x54\x79\x70\x65\x73",
+            |decoder| {
+                let value = decoder.decode()?;
+                if let crate::cbor::Value::Array(items) = value {
+                    for item in items {
+                        if let crate::cbor::Value::Text(s) = item {
+                            field_subject_types.push(s.to_string());
+                        } else {
+                            return Err(crate::cbor::CborError::InvalidCbor(
+                                "expected text in array".into(),
+                            ));
+                        }
+                    }
+                } else {
+                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                }
+                Ok(())
+            },
+        )?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"all" => {
@@ -1673,6 +2093,54 @@ impl<'a> ModerationEmitEventReportActionCborView<'a> {
                         return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
                     }
                 }
+                b"allOwned" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Bool(b) = value {
+                        field_all_owned = Some(b);
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
+                    }
+                }
+                b"subjects" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Array(items) = value {
+                        for item in items {
+                            let raw = crate::cbor::encode_value(&item)?;
+                            let mut dec = crate::cbor::Decoder::new(&raw);
+                            field_subjects.push(
+                                ModerationEmitEventReportActionSubjectsUnion::decode_cbor(
+                                    &mut dec,
+                                )?,
+                            );
+                        }
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    }
+                }
+                b"isAutomated" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Bool(b) = value {
+                        field_is_automated = Some(b);
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
+                    }
+                }
+                b"subjectTypes" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Array(items) = value {
+                        for item in items {
+                            if let crate::cbor::Value::Text(s) = item {
+                                field_subject_types.push(s.to_string());
+                            } else {
+                                return Err(crate::cbor::CborError::InvalidCbor(
+                                    "expected text in array".into(),
+                                ));
+                            }
+                        }
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    }
+                }
                 _ => {
                     let key = core::str::from_utf8(key).map_err(|_| {
                         crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
@@ -1692,6 +2160,10 @@ impl<'a> ModerationEmitEventReportActionCborView<'a> {
             ids: field_ids,
             note: field_note,
             types: field_types,
+            all_owned: field_all_owned,
+            subjects: field_subjects,
+            is_automated: field_is_automated,
+            subject_types: field_subject_types,
             extra_cbor,
             raw_cbor: &decoder.raw_input()[start..decoder.position()],
         })

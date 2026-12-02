@@ -7,10 +7,12 @@ pub struct IdentitySignPlcOperationInput {
     pub also_known_as: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rotation_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub services: serde_json::Value,
     /// A token received through com.atproto.identity.requestPlcOperationSignature
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub verification_methods: serde_json::Value,
     /// Extra fields not defined in the schema.
     #[serde(flatten)]

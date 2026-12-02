@@ -74,6 +74,171 @@ pub use hosting_get_account_history::*;
     clippy::enum_variant_names,
     clippy::match_single_binding
 )]
+mod inbox_ack_push_notifications;
+pub use inbox_ack_push_notifications::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod inbox_appeal_actioned_subject;
+pub use inbox_appeal_actioned_subject::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod inbox_claim_push_notifications;
+pub use inbox_claim_push_notifications::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod inbox_defs;
+pub use inbox_defs::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod inbox_get_account_status;
+pub use inbox_get_account_status::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod inbox_get_actioned_subject;
+pub use inbox_get_actioned_subject::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod inbox_get_notification_preferences;
+pub use inbox_get_notification_preferences::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod inbox_get_push_preference;
+pub use inbox_get_push_preference::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod inbox_get_report;
+pub use inbox_get_report::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod inbox_get_unread_count;
+pub use inbox_get_unread_count::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod inbox_list_actioned_subjects;
+pub use inbox_list_actioned_subjects::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod inbox_list_notifications;
+pub use inbox_list_notifications::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod inbox_list_reports;
+pub use inbox_list_reports::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod inbox_put_notification_preferences;
+pub use inbox_put_notification_preferences::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod inbox_update_seen;
+pub use inbox_update_seen::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
 mod moderation_cancel_scheduled_actions;
 pub use moderation_cancel_scheduled_actions::*;
 
@@ -98,6 +263,17 @@ pub use moderation_defs::*;
 )]
 mod moderation_emit_event;
 pub use moderation_emit_event::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod moderation_emit_events;
+pub use moderation_emit_events::*;
 
 #[allow(
     clippy::unwrap_used,
@@ -459,6 +635,17 @@ pub use report_get_report::*;
     clippy::enum_variant_names,
     clippy::match_single_binding
 )]
+mod report_get_stat_group_details;
+pub use report_get_stat_group_details::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
 mod report_list_activities;
 pub use report_list_activities::*;
 
@@ -472,6 +659,17 @@ pub use report_list_activities::*;
 )]
 mod report_query_activities;
 pub use report_query_activities::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod report_query_moderator_activity;
+pub use report_query_moderator_activity::*;
 
 #[allow(
     clippy::unwrap_used,
@@ -580,8 +778,30 @@ pub use safelink_remove_rule::*;
     clippy::enum_variant_names,
     clippy::match_single_binding
 )]
+mod safelink_sync_source;
+pub use safelink_sync_source::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
 mod safelink_update_rule;
 pub use safelink_update_rule::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod server_get_capabilities;
+pub use server_get_capabilities::*;
 
 #[allow(
     clippy::unwrap_used,
@@ -802,6 +1022,17 @@ pub use team_delete_member::*;
 )]
 mod team_list_members;
 pub use team_list_members::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
+mod team_list_online_members;
+pub use team_list_online_members::*;
 
 #[allow(
     clippy::unwrap_used,

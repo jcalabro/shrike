@@ -25,8 +25,9 @@ pub use catalog::Catalog;
 pub use error::{LexiconError, ValidationError, ValidationErrorKind};
 pub use schema::{
     ArrayTypeDef, BodyDef, BooleanTypeDef, BytesTypeDef, Def, ErrorDef, FieldSchema,
-    IntegerTypeDef, MessageDef, ObjectDef, ParamsDef, ProcedureDef, QueryDef, RecordDef, Schema,
-    StringTypeDef, SubscriptionDef, TokenDef, split_ref,
+    IntegerTypeDef, MessageDef, ObjectDef, ParamsDef, PermissionDef, PermissionSetDef,
+    ProcedureDef, QueryDef, RecordDef, Schema, SpaceDef, StringTypeDef, SubscriptionDef, TokenDef,
+    split_ref,
 };
 pub use validate::{
     validate_input, validate_message, validate_output, validate_params, validate_record,
@@ -662,6 +663,137 @@ mod tests {
         ] {
             assert!(!check_string(&catalog, bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn space_ref_format() {
+        let catalog = string_catalog(serde_json::json!({"type": "string", "format": "space-ref"}));
+        for ok in [
+            "at:space/did:plc:z72i7hdynmk6r22z27h6tvur/app.bsky.space.bookmarks/self",
+            "at:space/did:web:example.com/org.example.forum/3l9k2abc4def5",
+        ] {
+            assert!(check_string(&catalog, ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "at://did:plc:z72i7hdynmk6r22z27h6tvur/app.bsky.feed.post/self",
+            "at:space/alice.bsky.social/org.example.forum/self",
+            "at:space/did:plc:z72i7hdynmk6r22z27h6tvur/org.example.forum/self#/frag",
+            "at:space/did:plc:z72i7hdynmk6r22z27h6tvur/org.example.forum/self/did:plc:user1/org.example.post/1",
+        ] {
+            assert!(!check_string(&catalog, bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn space_and_permission_set_schema_validation() {
+        let valid_space = serde_json::json!({
+            "lexicon": 1,
+            "id": "org.example.forum",
+            "defs": {
+                "main": {
+                    "type": "space",
+                    "key": "tid",
+                    "title": "Example Forum",
+                    "title:lang": { "ja": "フォーラム" },
+                    "collections": [
+                        "org.example.post",
+                        "org.example.reply",
+                        "com.atproto.label.record"
+                    ]
+                }
+            }
+        });
+        let mut catalog = Catalog::new();
+        catalog
+            .add_schema(valid_space.to_string().as_bytes())
+            .unwrap();
+        assert!(matches!(
+            catalog.main_def("org.example.forum"),
+            Some(Def::Space(_))
+        ));
+
+        // Space def must be named "main"
+        let non_main_space = serde_json::json!({
+            "lexicon": 1,
+            "id": "org.example.bad1",
+            "defs": { "other": { "type": "space", "collections": [] } }
+        });
+        assert!(
+            catalog
+                .add_schema(non_main_space.to_string().as_bytes())
+                .is_err()
+        );
+
+        // Space collections cannot contain "*" or invalid NSIDs
+        for bad_coll in ["*", "not-an-nsid", "two.parts"] {
+            let bad = serde_json::json!({
+                "lexicon": 1,
+                "id": "org.example.bad2",
+                "defs": { "main": { "type": "space", "collections": [bad_coll] } }
+            });
+            assert!(catalog.add_schema(bad.to_string().as_bytes()).is_err());
+        }
+
+        // Valid permission-set with resource: "space"
+        let valid_ps = serde_json::json!({
+            "lexicon": 1,
+            "id": "org.example.forumAccess",
+            "defs": {
+                "main": {
+                    "type": "permission-set",
+                    "title": "Forum Access",
+                    "detail": "Read and post in Example Forum spaces.",
+                    "permissions": [
+                        {
+                            "type": "permission",
+                            "resource": "space",
+                            "spaceType": "org.example.forum",
+                            "authority": "*",
+                            "skey": "*",
+                            "action": ["read", "create", "update", "delete"],
+                            "manage": ["create", "update"]
+                        }
+                    ]
+                }
+            }
+        });
+        catalog.add_schema(valid_ps.to_string().as_bytes()).unwrap();
+        assert!(matches!(
+            catalog.main_def("org.example.forumAccess"),
+            Some(Def::PermissionSet(_))
+        ));
+
+        // Reject wildcard spaceType and out-of-namespace spaceType
+        for bad_st in ["*", "com.other.forum", "bad"] {
+            let bad_ps = serde_json::json!({
+                "lexicon": 1,
+                "id": "org.example.badAccess",
+                "defs": {
+                    "main": {
+                        "type": "permission-set",
+                        "permissions": [{
+                            "type": "permission",
+                            "resource": "space",
+                            "spaceType": bad_st
+                        }]
+                    }
+                }
+            });
+            assert!(catalog.add_schema(bad_ps.to_string().as_bytes()).is_err());
+        }
+
+        // Reject non-main permission-set
+        let non_main_ps = serde_json::json!({
+            "lexicon": 1,
+            "id": "org.example.badPs",
+            "defs": { "sub": { "type": "permission-set", "permissions": [] } }
+        });
+        assert!(
+            catalog
+                .add_schema(non_main_ps.to_string().as_bytes())
+                .is_err()
+        );
     }
 
     #[test]

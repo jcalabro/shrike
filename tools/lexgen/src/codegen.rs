@@ -149,6 +149,37 @@ fn gen_def(ctx: &GenContext<'_>, def_name: &str, def: &Def) -> Result<String, St
             s.description.as_deref(),
         )),
         Def::ArrayDef(arr) => gen_array_def(ctx, def_name, arr),
+        Def::Space(space) => {
+            let nsid_const = util::nsid_const_name(&ctx.schema.id);
+            let mut out = String::new();
+            if let Some(desc) = &space.description {
+                writeln!(out, "/// {}", single_line(desc)).ok();
+            } else {
+                writeln!(out, "/// Space type NSID for {}.", ctx.schema.id).ok();
+            }
+            writeln!(out, "pub const {nsid_const}: &str = {:?};", ctx.schema.id).ok();
+            writeln!(out, "/// Recommended collections for {}.", ctx.schema.id).ok();
+            write!(out, "pub const {nsid_const}_COLLECTIONS: &[&str] = &[").ok();
+            for (i, c) in space.collections.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write!(out, "{c:?}").ok();
+            }
+            writeln!(out, "];").ok();
+            Ok(out)
+        }
+        Def::PermissionSet(ps) => {
+            let nsid_const = util::nsid_const_name(&ctx.schema.id);
+            let mut out = String::new();
+            if let Some(desc) = &ps.description {
+                writeln!(out, "/// {}", single_line(desc)).ok();
+            } else {
+                writeln!(out, "/// Permission set NSID for {}.", ctx.schema.id).ok();
+            }
+            writeln!(out, "pub const {nsid_const}: &str = {:?};", ctx.schema.id).ok();
+            Ok(out)
+        }
         Def::Subscription(_) => {
             // Skip subscription client generation for now (Task 9+).
             // Still generate any associated object defs in the same schema.

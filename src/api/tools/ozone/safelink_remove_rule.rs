@@ -10,6 +10,9 @@ pub struct SafelinkRemoveRuleInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<crate::syntax::Did>,
     pub pattern: crate::api::tools::ozone::SafelinkDefsPatternType,
+    /// Source of the rule to remove
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// The URL or domain to remove the rule for
     pub url: String,
     /// Extra fields not defined in the schema.

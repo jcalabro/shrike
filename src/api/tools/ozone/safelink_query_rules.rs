@@ -24,6 +24,9 @@ pub struct SafelinkQueryRulesInput {
     /// Sort direction
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_direction: Option<String>,
+    /// Filter by exact rule source. Omit to include all sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// Filter by specific URLs or domains
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub urls: Vec<String>,

@@ -19,6 +19,9 @@ pub struct SafelinkDefsEvent {
     pub id: i64,
     pub pattern: SafelinkDefsPatternType,
     pub reason: SafelinkDefsReasonType,
+    /// Source of the decision
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// The URL that this rule applies to
     pub url: String,
     /// Extra fields not defined in the schema (JSON).
@@ -40,6 +43,9 @@ impl SafelinkDefsEvent {
         if self.extra_cbor.is_empty() {
             // Fast path: no extra fields to merge.
             let mut count = 8u64;
+            if self.source.is_some() {
+                count += 1;
+            }
             if self.comment.is_some() {
                 count += 1;
             }
@@ -52,6 +58,12 @@ impl SafelinkDefsEvent {
             crate::cbor::Encoder::new(&mut *buf).encode_text(&self.action)?;
             crate::cbor::Encoder::new(&mut *buf).encode_text("reason")?;
             crate::cbor::Encoder::new(&mut *buf).encode_text(&self.reason)?;
+            if self.source.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("source")?;
+                if let Some(ref val) = self.source {
+                    crate::cbor::Encoder::new(&mut *buf).encode_text(val)?;
+                }
+            }
             if self.comment.is_some() {
                 crate::cbor::Encoder::new(&mut *buf).encode_text("comment")?;
                 if let Some(ref val) = self.comment {
@@ -88,6 +100,13 @@ impl SafelinkDefsEvent {
                 let mut vbuf = Vec::new();
                 crate::cbor::Encoder::new(&mut vbuf).encode_text(&self.reason)?;
                 pairs.push(("reason", vbuf));
+            }
+            if self.source.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.source {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_text(val)?;
+                }
+                pairs.push(("source", vbuf));
             }
             if self.comment.is_some() {
                 let mut vbuf = Vec::new();
@@ -143,6 +162,7 @@ impl SafelinkDefsEvent {
         let mut field_url: Option<String> = None;
         let mut field_action: Option<SafelinkDefsActionType> = None;
         let mut field_reason: Option<SafelinkDefsReasonType> = None;
+        let mut field_source: Option<String> = None;
         let mut field_comment: Option<String> = None;
         let mut field_pattern: Option<SafelinkDefsPatternType> = None;
         let mut field_created_at: Option<crate::syntax::Datetime> = None;
@@ -193,6 +213,14 @@ impl SafelinkDefsEvent {
                     let value = decoder.decode()?;
                     if let crate::cbor::Value::Text(s) = value {
                         field_reason = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "source" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_source = Some(s.to_string());
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
@@ -267,6 +295,7 @@ impl SafelinkDefsEvent {
             reason: field_reason.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'reason'".into())
             })?,
+            source: field_source,
             comment: field_comment,
             pattern: field_pattern.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'pattern'".into())
@@ -298,6 +327,7 @@ impl SafelinkDefsEvent {
         let mut field_url: Option<String> = None;
         let mut field_action: Option<SafelinkDefsActionType> = None;
         let mut field_reason: Option<SafelinkDefsReasonType> = None;
+        let mut field_source: Option<String> = None;
         let mut field_comment: Option<String> = None;
         let mut field_pattern: Option<SafelinkDefsPatternType> = None;
         let mut field_created_at: Option<crate::syntax::Datetime> = None;
@@ -339,6 +369,13 @@ impl SafelinkDefsEvent {
                 "reason" => {
                     if let crate::cbor::Value::Text(s) = value {
                         field_reason = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "source" => {
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_source = Some(s.to_string());
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
@@ -404,6 +441,7 @@ impl SafelinkDefsEvent {
             reason: field_reason.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'reason'".into())
             })?,
+            source: field_source,
             comment: field_comment,
             pattern: field_pattern.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'pattern'".into())
@@ -430,6 +468,7 @@ pub struct SafelinkDefsEventCborView<'a> {
     pub url: &'a str,
     pub action: &'a str,
     pub reason: &'a str,
+    pub source: Option<&'a str>,
     pub comment: Option<&'a str>,
     pub pattern: &'a str,
     pub created_at: crate::syntax::DatetimeRef<'a>,
@@ -454,6 +493,7 @@ impl<'a> SafelinkDefsEventCborView<'a> {
             url: self.url.to_owned(),
             action: self.action.to_owned(),
             reason: self.reason.to_owned(),
+            source: self.source.as_ref().map(|value| (*value).to_owned()),
             comment: self.comment.as_ref().map(|value| (*value).to_owned()),
             pattern: self.pattern.to_owned(),
             created_at: self.created_at.to_owned(),
@@ -480,6 +520,7 @@ impl<'a> SafelinkDefsEventCborView<'a> {
         let mut field_url: Option<&'a str> = None;
         let mut field_action: Option<&'a str> = None;
         let mut field_reason: Option<&'a str> = None;
+        let mut field_source: Option<&'a str> = None;
         let mut field_comment: Option<&'a str> = None;
         let mut field_pattern: Option<&'a str> = None;
         let mut field_created_at: Option<crate::syntax::DatetimeRef<'a>> = None;
@@ -516,6 +557,10 @@ impl<'a> SafelinkDefsEventCborView<'a> {
         })?;
         entries.try_field(b"\x66\x72\x65\x61\x73\x6f\x6e", |decoder| {
             field_reason = Some(decoder.text()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x73\x6f\x75\x72\x63\x65", |decoder| {
+            field_source = Some(decoder.text()?);
             Ok(())
         })?;
         entries.try_field(b"\x67\x63\x6f\x6d\x6d\x65\x6e\x74", |decoder| {
@@ -580,6 +625,9 @@ impl<'a> SafelinkDefsEventCborView<'a> {
                 b"reason" => {
                     field_reason = Some(decoder.text()?);
                 }
+                b"source" => {
+                    field_source = Some(decoder.text()?);
+                }
                 b"comment" => {
                     field_comment = Some(decoder.text()?);
                 }
@@ -633,6 +681,7 @@ impl<'a> SafelinkDefsEventCborView<'a> {
             reason: field_reason.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'reason'".into())
             })?,
+            source: field_source,
             comment: field_comment,
             pattern: field_pattern.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'pattern'".into())
@@ -661,7 +710,7 @@ pub type SafelinkDefsPatternType = String;
 /// SafelinkDefsReasonType is a string type from tools.ozone.safelink.defs.
 pub type SafelinkDefsReasonType = String;
 
-/// SafelinkDefsUrlRule — Input for creating a URL safety rule
+/// SafelinkDefsUrlRule — An active URL safety rule
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SafelinkDefsUrlRule {
@@ -675,6 +724,9 @@ pub struct SafelinkDefsUrlRule {
     pub created_by: crate::syntax::Did,
     pub pattern: SafelinkDefsPatternType,
     pub reason: SafelinkDefsReasonType,
+    /// Source of the rule
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// Timestamp when the rule was last updated
     pub updated_at: crate::syntax::Datetime,
     /// The URL or domain to apply the rule to
@@ -698,6 +750,9 @@ impl SafelinkDefsUrlRule {
         if self.extra_cbor.is_empty() {
             // Fast path: no extra fields to merge.
             let mut count = 7u64;
+            if self.source.is_some() {
+                count += 1;
+            }
             if self.comment.is_some() {
                 count += 1;
             }
@@ -708,6 +763,12 @@ impl SafelinkDefsUrlRule {
             crate::cbor::Encoder::new(&mut *buf).encode_text(&self.action)?;
             crate::cbor::Encoder::new(&mut *buf).encode_text("reason")?;
             crate::cbor::Encoder::new(&mut *buf).encode_text(&self.reason)?;
+            if self.source.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("source")?;
+                if let Some(ref val) = self.source {
+                    crate::cbor::Encoder::new(&mut *buf).encode_text(val)?;
+                }
+            }
             if self.comment.is_some() {
                 crate::cbor::Encoder::new(&mut *buf).encode_text("comment")?;
                 if let Some(ref val) = self.comment {
@@ -739,6 +800,13 @@ impl SafelinkDefsUrlRule {
                 let mut vbuf = Vec::new();
                 crate::cbor::Encoder::new(&mut vbuf).encode_text(&self.reason)?;
                 pairs.push(("reason", vbuf));
+            }
+            if self.source.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.source {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_text(val)?;
+                }
+                pairs.push(("source", vbuf));
             }
             if self.comment.is_some() {
                 let mut vbuf = Vec::new();
@@ -793,6 +861,7 @@ impl SafelinkDefsUrlRule {
         let mut field_url: Option<String> = None;
         let mut field_action: Option<SafelinkDefsActionType> = None;
         let mut field_reason: Option<SafelinkDefsReasonType> = None;
+        let mut field_source: Option<String> = None;
         let mut field_comment: Option<String> = None;
         let mut field_pattern: Option<SafelinkDefsPatternType> = None;
         let mut field_created_at: Option<crate::syntax::Datetime> = None;
@@ -823,6 +892,14 @@ impl SafelinkDefsUrlRule {
                     let value = decoder.decode()?;
                     if let crate::cbor::Value::Text(s) = value {
                         field_reason = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "source" => {
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_source = Some(s.to_string());
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
@@ -897,6 +974,7 @@ impl SafelinkDefsUrlRule {
             reason: field_reason.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'reason'".into())
             })?,
+            source: field_source,
             comment: field_comment,
             pattern: field_pattern.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'pattern'".into())
@@ -927,6 +1005,7 @@ impl SafelinkDefsUrlRule {
         let mut field_url: Option<String> = None;
         let mut field_action: Option<SafelinkDefsActionType> = None;
         let mut field_reason: Option<SafelinkDefsReasonType> = None;
+        let mut field_source: Option<String> = None;
         let mut field_comment: Option<String> = None;
         let mut field_pattern: Option<SafelinkDefsPatternType> = None;
         let mut field_created_at: Option<crate::syntax::Datetime> = None;
@@ -953,6 +1032,13 @@ impl SafelinkDefsUrlRule {
                 "reason" => {
                     if let crate::cbor::Value::Text(s) = value {
                         field_reason = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "source" => {
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_source = Some(s.to_string());
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
@@ -1018,6 +1104,7 @@ impl SafelinkDefsUrlRule {
             reason: field_reason.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'reason'".into())
             })?,
+            source: field_source,
             comment: field_comment,
             pattern: field_pattern.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'pattern'".into())
@@ -1043,6 +1130,7 @@ pub struct SafelinkDefsUrlRuleCborView<'a> {
     pub url: &'a str,
     pub action: &'a str,
     pub reason: &'a str,
+    pub source: Option<&'a str>,
     pub comment: Option<&'a str>,
     pub pattern: &'a str,
     pub created_at: crate::syntax::DatetimeRef<'a>,
@@ -1066,6 +1154,7 @@ impl<'a> SafelinkDefsUrlRuleCborView<'a> {
             url: self.url.to_owned(),
             action: self.action.to_owned(),
             reason: self.reason.to_owned(),
+            source: self.source.as_ref().map(|value| (*value).to_owned()),
             comment: self.comment.as_ref().map(|value| (*value).to_owned()),
             pattern: self.pattern.to_owned(),
             created_at: self.created_at.to_owned(),
@@ -1091,6 +1180,7 @@ impl<'a> SafelinkDefsUrlRuleCborView<'a> {
         let mut field_url: Option<&'a str> = None;
         let mut field_action: Option<&'a str> = None;
         let mut field_reason: Option<&'a str> = None;
+        let mut field_source: Option<&'a str> = None;
         let mut field_comment: Option<&'a str> = None;
         let mut field_pattern: Option<&'a str> = None;
         let mut field_created_at: Option<crate::syntax::DatetimeRef<'a>> = None;
@@ -1108,6 +1198,10 @@ impl<'a> SafelinkDefsUrlRuleCborView<'a> {
         })?;
         entries.try_field(b"\x66\x72\x65\x61\x73\x6f\x6e", |decoder| {
             field_reason = Some(decoder.text()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x73\x6f\x75\x72\x63\x65", |decoder| {
+            field_source = Some(decoder.text()?);
             Ok(())
         })?;
         entries.try_field(b"\x67\x63\x6f\x6d\x6d\x65\x6e\x74", |decoder| {
@@ -1154,6 +1248,9 @@ impl<'a> SafelinkDefsUrlRuleCborView<'a> {
                 }
                 b"reason" => {
                     field_reason = Some(decoder.text()?);
+                }
+                b"source" => {
+                    field_source = Some(decoder.text()?);
                 }
                 b"comment" => {
                     field_comment = Some(decoder.text()?);
@@ -1208,6 +1305,7 @@ impl<'a> SafelinkDefsUrlRuleCborView<'a> {
             reason: field_reason.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'reason'".into())
             })?,
+            source: field_source,
             comment: field_comment,
             pattern: field_pattern.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'pattern'".into())

@@ -175,7 +175,7 @@ pub async fn temp_check_handle_availability(
 }
 
 /// TempCheckHandleAvailabilityResultAvailable — Indicates the provided handle is available.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TempCheckHandleAvailabilityResultAvailable {
     /// Extra fields not defined in the schema (JSON).
