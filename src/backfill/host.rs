@@ -108,59 +108,120 @@ fn is_blocked_v4(v4: Ipv4Addr) -> bool {
 }
 
 /// Custom [`reqwest::dns::Resolve`] that resolves the hostname once under a
-/// single [`BULK_DIAL_TIMEOUT`] deadline, rejects the host if **any** resolved
+/// single [`BULK_DIAL_TIMEOUT`] deadline using an async, TTL-caching
+/// `hickory-resolver` (`TokioResolver`), rejects the host if **any** resolved
 /// address is blocked by [`is_blocked_dial_ip`], and returns only the pinned
 /// vetted addresses for hyper to dial.
 ///
-/// This closes the DNS-rebinding TOCTOU window between policy-time checks and
-/// the actual TCP dial.
-#[derive(Debug)]
-struct GuardedResolver;
+/// Using an async resolver avoids spawning hundreds of Tokio blocking threads
+/// for `getaddrinfo()` when fanning out across thousands of PDSes (and lets
+/// timeouts cancel stalled DNS queries immediately), while closing the
+/// DNS-rebinding TOCTOU window between policy-time checks and the TCP dial.
+struct GuardedResolver {
+    resolver: tokio::sync::OnceCell<Option<hickory_resolver::TokioResolver>>,
+}
 
-impl reqwest::dns::Resolve for GuardedResolver {
+impl GuardedResolver {
+    fn new() -> Self {
+        Self {
+            resolver: tokio::sync::OnceCell::new(),
+        }
+    }
+
+    async fn get_resolver(&self) -> Option<&hickory_resolver::TokioResolver> {
+        self.resolver
+            .get_or_init(|| async {
+                let mut builder = hickory_resolver::TokioResolver::builder_tokio().ok()?;
+                builder.options_mut().cache_size = 8_192;
+                builder.options_mut().timeout = BULK_DIAL_TIMEOUT;
+                Some(builder.build())
+            })
+            .await
+            .as_ref()
+    }
+}
+
+impl std::fmt::Debug for GuardedResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GuardedResolver").finish()
+    }
+}
+
+/// Shared handle implementing [`reqwest::dns::Resolve`] with a single fleet-wide
+/// async caching [`GuardedResolver`].
+#[derive(Debug)]
+struct SharedGuardedResolver(Arc<GuardedResolver>);
+
+impl reqwest::dns::Resolve for SharedGuardedResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_owned();
+        let inner = Arc::clone(&self.0);
         Box::pin(async move {
             let addrs: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
                 vec![SocketAddr::new(ip, 0)]
+            } else if let Some(resolver) = inner.get_resolver().await {
+                let fqdn = format!("{}.", host.trim_end_matches('.'));
+                let lookup = tokio::time::timeout(BULK_DIAL_TIMEOUT, resolver.lookup_ip(fqdn))
+                    .await
+                    .map_err(|_| {
+                        Box::new(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            format!("backfill: DNS resolution timed out for {host}"),
+                        )) as BoxError
+                    })?
+                    .map_err(|e| Box::new(e) as BoxError)?;
+                lookup.iter().map(|ip| SocketAddr::new(ip, 0)).collect()
             } else {
-                let resolved = tokio::time::timeout(
-                    BULK_DIAL_TIMEOUT,
-                    tokio::net::lookup_host((host.as_str(), 0)),
-                )
-                .await
-                .map_err(|_| {
-                    Box::new(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        format!("backfill: DNS resolution timed out for {host}"),
-                    )) as BoxError
-                })?
-                .map_err(|e| Box::new(e) as BoxError)?;
-                resolved.collect()
+                return resolve_guarded_fallback(host).await;
             };
 
-            if addrs.is_empty() {
-                return Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::AddrNotAvailable,
-                    format!("backfill: resolve {host}: no addresses"),
-                )) as BoxError);
-            }
-
-            for addr in &addrs {
-                if is_blocked_dial_ip(addr.ip()) {
-                    return Err(Box::new(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        format!(
-                            "backfill: refusing to dial {host}: resolves to blocked address {}",
-                            addr.ip()
-                        ),
-                    )) as BoxError);
-                }
-            }
-
-            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+            vet_resolved_addrs(&host, addrs)
         })
     }
+}
+
+async fn resolve_guarded_fallback(host: String) -> Result<reqwest::dns::Addrs, BoxError> {
+    let addrs: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
+        vec![SocketAddr::new(ip, 0)]
+    } else {
+        let resolved = tokio::time::timeout(
+            BULK_DIAL_TIMEOUT,
+            tokio::net::lookup_host((host.as_str(), 0)),
+        )
+        .await
+        .map_err(|_| {
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("backfill: DNS resolution timed out for {host}"),
+            )) as BoxError
+        })?
+        .map_err(|e| Box::new(e) as BoxError)?;
+        resolved.collect()
+    };
+    vet_resolved_addrs(&host, addrs)
+}
+
+fn vet_resolved_addrs(host: &str, addrs: Vec<SocketAddr>) -> Result<reqwest::dns::Addrs, BoxError> {
+    if addrs.is_empty() {
+        return Err(Box::new(std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            format!("backfill: resolve {host}: no addresses"),
+        )) as BoxError);
+    }
+
+    for addr in &addrs {
+        if is_blocked_dial_ip(addr.ip()) {
+            return Err(Box::new(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "backfill: refusing to dial {host}: resolves to blocked address {}",
+                    addr.ip()
+                ),
+            )) as BoxError);
+        }
+    }
+
+    Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
 }
 
 /// Redirect policy for the default direct-PDS fleet client:
@@ -214,7 +275,9 @@ pub fn new_default_host_client_builder() -> HostClientBuilder {
 pub(crate) fn default_host_client_builder(rate_limit_max_wait: Duration) -> HostClientBuilder {
     let http_result = bulk_download_client_builder()
         .no_proxy()
-        .dns_resolver(Arc::new(GuardedResolver))
+        .dns_resolver(Arc::new(SharedGuardedResolver(Arc::new(
+            GuardedResolver::new(),
+        ))))
         .redirect(ssrf_redirect_policy())
         .build();
 

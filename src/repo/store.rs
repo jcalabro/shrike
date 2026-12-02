@@ -123,6 +123,14 @@ impl MemRepoStore {
     pub fn iter(&self) -> impl Iterator<Item = (&Cid, &[u8])> {
         self.blocks.iter().map(|(cid, data)| (cid, data.as_slice()))
     }
+
+    /// Construct a store directly from pre-verified blocks and head CID.
+    pub(crate) fn from_parts(blocks: CidMap<Vec<u8>>, head: Cid) -> Self {
+        Self {
+            blocks,
+            head: Some(head),
+        }
+    }
 }
 
 impl RepoStore for MemRepoStore {
