@@ -1,5 +1,4 @@
 use std::collections::{HashSet, VecDeque};
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -71,26 +70,12 @@ struct WireHostInfo {
 /// A client for the `com.atproto.sync.*` XRPC namespace.
 pub struct SyncClient {
     xrpc: crate::xrpc::Client,
-    // Retained for future identity-verified sync operations.
-    #[allow(dead_code)]
-    identity: Option<Arc<crate::identity::Directory>>,
 }
 
 impl SyncClient {
-    /// Create a new `SyncClient` backed by an XRPC client without identity resolution.
+    /// Create a new `SyncClient` backed by an XRPC client.
     pub fn new(xrpc: crate::xrpc::Client) -> Self {
-        SyncClient {
-            xrpc,
-            identity: None,
-        }
-    }
-
-    /// Create a new `SyncClient` with an identity directory for DID verification.
-    pub fn with_identity(xrpc: crate::xrpc::Client, dir: Arc<crate::identity::Directory>) -> Self {
-        SyncClient {
-            xrpc,
-            identity: Some(dir),
-        }
+        SyncClient { xrpc }
     }
 
     /// Download an entire repository as a CAR file and parse the commit and blocks.
@@ -629,34 +614,6 @@ mod tests {
     fn sync_client_construction() {
         let client = SyncClient::new(crate::xrpc::Client::new("https://bsky.social"));
         // Just verify it compiles and constructs without error.
-        let _ = client;
-    }
-
-    #[test]
-    fn sync_client_with_identity_construction() {
-        let dir = Arc::new(crate::identity::Directory::new());
-        let client =
-            SyncClient::with_identity(crate::xrpc::Client::new("https://bsky.social"), dir);
-        let _ = client;
-    }
-
-    // --- SyncClient configuration: with_identity accepts any Directory ---
-
-    #[test]
-    fn sync_client_with_custom_plc_url() {
-        let dir = Arc::new(crate::identity::Directory::with_plc_url(
-            "https://custom-plc.example.com",
-        ));
-        let client =
-            SyncClient::with_identity(crate::xrpc::Client::new("https://pds.example.com"), dir);
-        let _ = client;
-    }
-
-    #[test]
-    fn sync_client_with_default_directory() {
-        let dir = Arc::new(crate::identity::Directory::default());
-        let client =
-            SyncClient::with_identity(crate::xrpc::Client::new("https://bsky.social"), dir);
         let _ = client;
     }
 
