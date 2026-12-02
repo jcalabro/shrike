@@ -9,6 +9,7 @@ fuzz_target!(|data: &[u8]| {
             let reparsed =
                 parse_dictionary(&serialized).expect("serialized SF dictionary must reparse");
             assert_eq!(dict, reparsed);
+            assert_eq!(serialize_dictionary(&reparsed), serialized);
         }
     }
 });

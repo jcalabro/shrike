@@ -296,5 +296,52 @@ fn main() {
         write_seed("oauth_scopes", name, s.as_bytes());
     }
 
+    // --- ATProto Spaces & STAR ---
+    let sample_sr = "at:space/did:plc:ewvi7nxzyoun6zhxrhs64oiz/org.example.forum/self";
+    let sample_uri = "at:space/did:plc:ewvi7nxzyoun6zhxrhs64oiz/org.example.forum/self/did:plc:bob0000000000000000000000/org.example.post/3jui7kd54zh2y";
+    write_seed("space_ref", "valid", sample_sr.as_bytes());
+    write_seed("space_aturi", "space_ref", sample_sr.as_bytes());
+    write_seed("space_aturi", "space_record", sample_uri.as_bytes());
+    write_seed(
+        "space_sf",
+        "mac",
+        br#"mac=("atproto-space-commit";sf);keyid="did:key:zDna123";tag="atproto-space-commit""#,
+    );
+    write_seed(
+        "space_scope",
+        "full",
+        b"space:com.atmoboards.forum?authority=*&collection=com.atmoboards.thread&action=read&action=create&manage=update",
+    );
+    write_seed("space_jwt", "stub", b"eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJkaWQ6cGxjOmEifQ.AA");
+
+    // Valid atproto-space-repo STAR archive seed (with matching LtHash).
+    {
+        use shrike::cbor::json::{Integers, json_to_drisl};
+        use shrike::cbor::{Cid, Codec};
+        use shrike::space::{COMMIT_VERSION, LtHash, SpaceCommit, write_repo_star};
+        use shrike::syntax::{Did, Nsid, RecordKey, SpaceRef, Tid};
+
+        let col: Nsid = "org.example.post".parse().unwrap();
+        let rk: RecordKey = "post1".parse().unwrap();
+        let drisl = json_to_drisl(
+            &serde_json::json!({"$type": "org.example.post", "text": "seed"}),
+            Integers::Safe,
+        )
+        .unwrap();
+        let cid = Cid::compute(Codec::Drisl, &drisl);
+        let mut h = LtHash::new();
+        h.add(&col, &rk, &cid);
+        let commit = SpaceCommit {
+            ver: COMMIT_VERSION,
+            repo: Did::try_from("did:plc:bob0000000000000000000000").unwrap(),
+            space: SpaceRef::parse(sample_sr).unwrap(),
+            rev: Tid::new(1_700_000_000_000_000, 0).unwrap(),
+            data: h.digest(),
+        };
+        let star = write_repo_star(Vec::new(), &commit, &[(col, rk, drisl)]).unwrap();
+        write_seed("star_read", "valid_repo", &star);
+        write_seed("space_repo_star", "valid_repo", &star);
+    }
+
     println!("done.");
 }

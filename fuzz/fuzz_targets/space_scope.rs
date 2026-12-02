@@ -9,7 +9,8 @@ fuzz_target!(|data: &[u8]| {
             let reparsed: SpacePermission = rendered
                 .parse()
                 .expect("rendered SpacePermission must reparse");
-            assert_eq!(perm.to_string(), reparsed.to_string());
+            assert_eq!(perm, reparsed);
+            assert_eq!(rendered, reparsed.to_string());
         }
         let _ = s.parse::<AtprotoScope>();
         let perms = ScopePermissions::with_transition_scopes(s);

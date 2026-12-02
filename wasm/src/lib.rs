@@ -26,7 +26,9 @@ pub fn validate_syntax(kind: &str, value: &str) -> Result<String, JsValue> {
         "at-uri" | "aturi" => shrike::AtUri::try_from(value).map(|value| value.to_string()),
         "record-key" | "rkey" => shrike::RecordKey::try_from(value).map(|value| value.to_string()),
         "tid" => shrike::Tid::try_from(value).map(|value| value.to_string()),
-        "space-ref" | "spaceref" => shrike::SpaceRef::parse(value).map(|value| value.to_string()),
+        "space-ref" | "spaceref" => {
+            shrike::SpaceRef::parse(value).map(|value| value.normalize().to_string())
+        }
         other => return Err(js_error(format!("unknown syntax kind: {other}"))),
     };
     canonical.map_err(js_error)
@@ -65,11 +67,12 @@ pub fn parse_at_uri(value: &str) -> Result<JsValue, JsValue> {
 pub fn parse_space_ref(value: &str) -> Result<JsValue, JsValue> {
     use serde::Serialize;
     let sr = shrike::SpaceRef::parse(value).map_err(js_error)?;
+    let norm = sr.normalize();
     serde_json::json!({
         "spaceDid": sr.space_did(),
         "spaceType": sr.space_type(),
         "spaceKey": sr.space_key(),
-        "canonical": sr.as_str(),
+        "canonical": norm.as_str(),
     })
     .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
     .map_err(js_error)
@@ -141,6 +144,19 @@ impl WasmLtHash {
     /// Return the 32-byte SHA-256 digest of the current LtHash state.
     pub fn digest(&self) -> Vec<u8> {
         self.inner.digest().to_vec()
+    }
+
+    /// Restore an LtHash from a 2048-byte raw state buffer.
+    #[wasm_bindgen(js_name = fromState)]
+    pub fn from_state(bytes: &[u8]) -> Result<WasmLtHash, JsValue> {
+        let inner = shrike::space::LtHash::from_state(bytes).map_err(js_error)?;
+        Ok(WasmLtHash { inner })
+    }
+
+    /// Return `true` if the LtHash state is all zeros (empty set).
+    #[wasm_bindgen(js_name = isEmpty)]
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
     }
 
     /// Return the 2048-byte raw LtHash state.
@@ -1526,12 +1542,18 @@ mod tests {
         );
 
         let mut h = WasmLtHash::new();
+        assert!(h.is_empty());
         h.add_bytes(b"one");
         h.add_bytes(b"two");
+        assert!(!h.is_empty());
         assert_eq!(h.digest().len(), 32);
-        assert_eq!(h.state().len(), 2048);
+        let saved = h.state();
+        assert_eq!(saved.len(), 2048);
+        let restored = WasmLtHash::from_state(&saved).expect("fromState");
+        assert_eq!(restored.digest(), h.digest());
         h.remove_bytes(b"one");
         h.remove_bytes(b"two");
+        assert!(h.is_empty());
         assert!(h.state().iter().all(|&b| b == 0));
     }
 }
