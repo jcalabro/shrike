@@ -14,7 +14,7 @@
 //!   on oplog truncation, LtHash mismatch, or concurrent-update CID mismatch.
 //! - Handles `RepoNotFound` cleanly as an empty repository.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::cbor::json::{Integers, json_to_drisl};
 use crate::cbor::{Cid, Codec};
@@ -25,6 +25,11 @@ use crate::space::lthash::LtHash;
 use crate::space::mac::SpaceCommit;
 use crate::space::reader::SpaceReader;
 use crate::syntax::{Did, Nsid, RecordKey, SpaceRef, Tid};
+
+/// Maximum `listRepoOps` pages before falling back to a full STAR snapshot.
+const MAX_SYNC_PAGES: usize = 1_000;
+/// Maximum buffered operations before falling back to a full STAR snapshot.
+const MAX_SYNC_OPS: usize = 100_000;
 
 /// Persistent sync cursor + set-hash state for one `(space, repo)` pair.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -57,6 +62,9 @@ pub enum SyncEvent {
         commit: SpaceCommit,
         records: Vec<RepoStarRecord>,
     },
+    /// The repository no longer exists (`RepoNotFound`); callers should clear
+    /// any locally cached records for this `(space, repo)`.
+    Cleared,
 }
 
 /// Result of a single [`SpaceReader::sync_repo`] pass.
@@ -103,21 +111,32 @@ impl<R: IdentityResolver> SpaceReader<R> {
         };
 
         let mut cursor: Option<String> = None;
+        let mut seen_cursors: HashSet<String> = HashSet::new();
+        let mut pages: usize = 0;
         let mut target_commit: Option<SpaceCommit> = None;
         let mut staged_ops: Vec<StagedOp> = Vec::new();
 
         loop {
+            pages += 1;
+            if pages > MAX_SYNC_PAGES {
+                return self.full_resync_repo(space, repo, state).await;
+            }
             let page = match self
                 .list_repo_ops(space, repo, Some(&since), None, cursor.as_deref(), None)
                 .await
             {
                 Ok(p) => p,
                 Err(e) if is_repo_not_found(&e) => {
+                    let had_state = state.rev.is_some();
                     state.rev = None;
                     state.lthash = LtHash::new();
                     return Ok(SyncOutcome {
                         commit: None,
-                        events: Vec::new(),
+                        events: if had_state {
+                            vec![SyncEvent::Cleared]
+                        } else {
+                            Vec::new()
+                        },
                         full_resync: false,
                     });
                 }
@@ -145,6 +164,9 @@ impl<R: IdentityResolver> SpaceReader<R> {
             target_commit = Some(page.commit);
 
             for op in page.ops {
+                if staged_ops.len() >= MAX_SYNC_OPS {
+                    return self.full_resync_repo(space, repo, state).await;
+                }
                 let prev = match op.prev {
                     Some(s) => Some(s.parse::<Cid>().map_err(|e| {
                         SpaceError::ContentIntegrity(format!("invalid op.prev CID: {e}"))
@@ -172,7 +194,14 @@ impl<R: IdentityResolver> SpaceReader<R> {
             }
 
             match page.cursor {
-                Some(c) if !c.is_empty() => cursor = Some(c),
+                Some(c) if !c.is_empty() => {
+                    if !seen_cursors.insert(c.clone()) {
+                        return Err(SpaceError::ContentIntegrity(format!(
+                            "repeated listRepoOps cursor: {c:?}"
+                        )));
+                    }
+                    cursor = Some(c);
+                }
                 _ => break,
             }
         }
@@ -304,16 +333,31 @@ impl<R: IdentityResolver> SpaceReader<R> {
         let snapshot = match self.get_repo(space, repo).await {
             Ok(s) => s,
             Err(e) if is_repo_not_found(&e) => {
+                let had_state = state.rev.is_some();
                 state.rev = None;
                 state.lthash = LtHash::new();
                 return Ok(SyncOutcome {
                     commit: None,
-                    events: Vec::new(),
+                    events: if had_state {
+                        vec![SyncEvent::Cleared]
+                    } else {
+                        Vec::new()
+                    },
                     full_resync: true,
                 });
             }
             Err(e) => return Err(e),
         };
+
+        // Anti-rollback on full-resync snapshots as well!
+        if let Some(prev_rev) = state.rev
+            && snapshot.commit.rev < prev_rev
+        {
+            return Err(SpaceError::ContentIntegrity(format!(
+                "full-resync snapshot rollback detected: server rev {} < local rev {prev_rev}",
+                snapshot.commit.rev
+            )));
+        }
 
         let mut new_hash = LtHash::new();
         for rec in &snapshot.records {
@@ -336,18 +380,12 @@ impl<R: IdentityResolver> SpaceReader<R> {
 fn is_repo_not_found(err: &SpaceError) -> bool {
     matches!(
         err,
-        SpaceError::Xrpc(crate::xrpc::Error::Xrpc { status: 404, .. })
-    ) || matches!(
-        err,
         SpaceError::Xrpc(crate::xrpc::Error::Xrpc { error, .. }) if error == "RepoNotFound"
     )
 }
 
 fn is_record_not_found(err: &SpaceError) -> bool {
     matches!(
-        err,
-        SpaceError::Xrpc(crate::xrpc::Error::Xrpc { status: 404, .. })
-    ) || matches!(
         err,
         SpaceError::Xrpc(crate::xrpc::Error::Xrpc { error, .. }) if error == "RecordNotFound"
     )

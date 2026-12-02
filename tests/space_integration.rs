@@ -671,7 +671,12 @@ async fn federated_axum_swarm_end_to_end_sync_revocation_and_security() {
 
     // 6. Revocation -> transparent 401 re-auth retry!
     let revoked_jti = last_issued_jti.lock().unwrap().clone().unwrap();
-    revocations.revoke(revoked_jti, i64::MAX / 2);
+    assert!(revocations.revoke(revoked_jti, i64::MAX / 2));
+    // Saturated RevocationSet returns false without evicting live entries.
+    let tiny_rev = RevocationSet::new(1);
+    assert!(tiny_rev.revoke("jti-a", i64::MAX / 2));
+    assert!(!tiny_rev.revoke("jti-b", i64::MAX / 2));
+    assert!(tiny_rev.is_revoked("jti-a"));
     let rec_after_revoke = reader
         .get_record(&space, &bob_did, &post_col, &rk1)
         .await
@@ -775,15 +780,21 @@ async fn federated_axum_swarm_end_to_end_sync_revocation_and_security() {
     );
     bob_repo.lock().unwrap().truncate_ops = false;
 
-    // (e) Anti-rollback detection
+    // (e) Anti-rollback detection (both incremental AND via full-resync fallback!)
     bob_repo.lock().unwrap().rollback_commit = true;
     assert!(matches!(
         reader.sync_repo(&space, &bob_did, &mut sync_state).await,
         Err(SpaceError::ContentIntegrity(_))
     ));
+    bob_repo.lock().unwrap().truncate_ops = true;
+    assert!(matches!(
+        reader.sync_repo(&space, &bob_did, &mut sync_state).await,
+        Err(SpaceError::ContentIntegrity(_))
+    ));
+    bob_repo.lock().unwrap().truncate_ops = false;
     bob_repo.lock().unwrap().rollback_commit = false;
 
-    // (f) RepoNotFound -> clean empty SyncOutcome
+    // (f) RepoNotFound -> emits SyncEvent::Cleared and resets state
     bob_repo.lock().unwrap().repo_not_found = true;
     let out_empty = reader
         .sync_repo(&space, &bob_did, &mut sync_state)
@@ -791,10 +802,12 @@ async fn federated_axum_swarm_end_to_end_sync_revocation_and_security() {
         .unwrap();
     assert!(out_empty.commit.is_none());
     assert!(sync_state.rev.is_none());
+    assert_eq!(out_empty.events, vec![SyncEvent::Cleared]);
 
-    // 10. NotifyHub constant-time token verification
+    // 10. NotifyHub constant-time token verification & empty-token rejection
     let hub = NotifyHub::new();
-    hub.register(space.clone(), "secret-notify-token".into());
+    assert!(!hub.register(space.clone(), String::new()));
+    assert!(hub.register(space.clone(), "secret-notify-token".into()));
     assert!(
         hub.verify_confirm(&SpaceConfirmRegistrationInput {
             challenge: "challenge-1".into(),
@@ -819,4 +832,105 @@ async fn federated_axum_swarm_end_to_end_sync_revocation_and_security() {
         .is_err()
     );
     let _ = AtomicBool::new(false);
+}
+
+#[tokio::test]
+async fn singleflight_recovers_after_leader_cancellation() {
+    use tokio::sync::Notify;
+
+    struct BlockingOnceDelegation {
+        first: AtomicBool,
+        started: Arc<Notify>,
+        user_did: Did,
+        user_sk: Arc<P256SigningKey>,
+    }
+
+    #[async_trait]
+    impl DelegationSource for BlockingOnceDelegation {
+        async fn get_delegation_token(
+            &self,
+            space: &SpaceRef,
+            aud: &str,
+        ) -> Result<String, SpaceError> {
+            if self.first.swap(false, Ordering::SeqCst) {
+                self.started.notify_one();
+                std::future::pending::<()>().await;
+            }
+            create_delegation_token(&self.user_did, space, aud, self.user_sk.as_ref(), Some(60))
+        }
+    }
+
+    let alice_did: Did = "did:plc:alice00000000000000000000".parse().unwrap();
+    let carol_did: Did = "did:plc:carol00000000000000000000".parse().unwrap();
+    let space =
+        SpaceRef::parse("at:space/did:plc:alice00000000000000000000/org.example.forum/self")
+            .unwrap();
+
+    let alice_sk = Arc::new(P256SigningKey::generate());
+    let alice_kem = Arc::new(P256SigningKey::generate());
+    let carol_sk = Arc::new(P256SigningKey::generate());
+    let carol_kem = Arc::new(P256SigningKey::generate());
+    let resolver = Arc::new(SwarmResolver::new());
+
+    let alice_server = {
+        let alice_did = alice_did.clone();
+        let alice_sk = Arc::clone(&alice_sk);
+        Server::new().procedure(
+            "com.atproto.space.authorizeSpaceSync",
+            move |input: SpaceAuthorizeSpaceSyncInput, _ctx: RequestContext| {
+                let alice_did = alice_did.clone();
+                let alice_sk = Arc::clone(&alice_sk);
+                async move {
+                    let cred_pk = shrike::crypto::parse_p256_did_key(&input.credential_key)
+                        .map_err(|e| ServerError::invalid_request(e.to_string()))?;
+                    let jwt = create_space_credential(
+                        &alice_did,
+                        &input.space,
+                        &cred_pk,
+                        alice_sk.as_ref(),
+                        Some(300),
+                    )
+                    .map_err(|e| ServerError::internal(e.to_string()))?;
+                    Ok(SpaceAuthorizeSpaceSyncOutput {
+                        credential: jwt,
+                        space_rev: None,
+                        extra: HashMap::new(),
+                    })
+                }
+            },
+        )
+    };
+    let alice_addr = spawn_server(alice_server).await;
+    resolver.register(
+        &alice_did,
+        &format!("http://{alice_addr}"),
+        &alice_sk,
+        &alice_kem,
+    );
+    resolver.register(&carol_did, "http://127.0.0.1:1", &carol_sk, &carol_kem);
+
+    let started = Arc::new(Notify::new());
+    let reader = Arc::new(
+        SpaceReader::builder(Arc::clone(&resolver))
+            .address_policy(AddressPolicy::AllowLocal)
+            .delegation_source(Arc::new(BlockingOnceDelegation {
+                first: AtomicBool::new(true),
+                started: Arc::clone(&started),
+                user_did: carol_did,
+                user_sk: carol_sk,
+            }))
+            .build(),
+    );
+
+    // Spawn leader that blocks forever, then abort it mid-flight.
+    let r1 = Arc::clone(&reader);
+    let sp1 = space.clone();
+    let leader = tokio::spawn(async move { r1.authorize_space(&sp1, false).await });
+    started.notified().await;
+    leader.abort();
+    let _ = leader.await;
+
+    // Subsequent authorize_space MUST recover and succeed as the new leader!
+    let cred = reader.authorize_space(&space, false).await.unwrap();
+    assert!(!cred.credential.is_empty());
 }

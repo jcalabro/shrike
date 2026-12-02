@@ -286,66 +286,110 @@ impl<R: IdentityResolver> SpaceReader<R> {
 
     /// Obtain a valid Space Credential for `space`, coalescing concurrent
     /// authorization requests per space via singleflight.
+    ///
+    /// Cancellation-safe: if the singleflight leader task is dropped/aborted
+    /// mid-flight, its RAII guard cleans up the `InFlight` slot and waiting
+    /// callers transparently retry as the new leader.
     pub async fn authorize_space(
         &self,
         space: &SpaceRef,
         force_refresh: bool,
     ) -> Result<Arc<CachedCredential>, SpaceError> {
-        let now = now_sec();
-        let rx_or_leader = {
-            let guard = self
-                .creds
-                .lock()
-                .map_err(|_| SpaceError::InvalidToken("credential cache lock poisoned".into()))?;
-            if !force_refresh && let Some(slot) = guard.get(space) {
-                match slot {
-                    CredSlot::Ready(c) if c.is_fresh(now) => return Ok(Arc::clone(c)),
-                    CredSlot::InFlight(rx) => Some(rx.clone()),
-                    CredSlot::Ready(_) => None,
+        let mut force = force_refresh;
+        loop {
+            let now = now_sec();
+            let waiter = {
+                let guard = self.creds.lock().map_err(|_| {
+                    SpaceError::InvalidToken("credential cache lock poisoned".into())
+                })?;
+                if !force && let Some(slot) = guard.get(space) {
+                    match slot {
+                        CredSlot::Ready(c) if c.is_fresh(now) => return Ok(Arc::clone(c)),
+                        CredSlot::InFlight(rx) => Some(rx.clone()),
+                        CredSlot::Ready(_) => None,
+                    }
+                } else {
+                    None
                 }
-            } else {
-                None
-            }
-        };
-
-        if let Some(mut rx) = rx_or_leader {
-            let _ = rx.wait_for(|v| v.is_some()).await;
-            let result = rx.borrow().clone();
-            return match result {
-                Some(Ok(cred)) => Ok(cred),
-                Some(Err(msg)) => Err(SpaceError::InvalidToken(msg)),
-                None => Err(SpaceError::InvalidToken(
-                    "credential singleflight cancelled".into(),
-                )),
             };
-        }
 
-        // Become the singleflight leader for this space.
-        let (tx, rx) = tokio::sync::watch::channel(None);
-        {
-            let mut guard = self
-                .creds
-                .lock()
-                .map_err(|_| SpaceError::InvalidToken("credential cache lock poisoned".into()))?;
-            guard.insert(space.clone(), CredSlot::InFlight(rx));
-        }
+            if let Some(mut rx) = waiter {
+                if rx.wait_for(|v| v.is_some()).await.is_err() {
+                    force = false;
+                    continue;
+                }
+                let result = rx.borrow().clone();
+                return match result {
+                    Some(Ok(cred)) => Ok(cred),
+                    Some(Err(msg)) => Err(SpaceError::InvalidToken(msg)),
+                    None => {
+                        force = false;
+                        continue;
+                    }
+                };
+            }
 
-        let res = self.fetch_new_credential(space).await;
-        match &res {
-            Ok(cred) => {
-                if let Ok(mut guard) = self.creds.lock() {
-                    guard.insert(space.clone(), CredSlot::Ready(Arc::clone(cred)));
-                }
-                let _ = tx.send(Some(Ok(Arc::clone(cred))));
+            let (tx, rx) = tokio::sync::watch::channel(None);
+            {
+                let mut guard = self.creds.lock().map_err(|_| {
+                    SpaceError::InvalidToken("credential cache lock poisoned".into())
+                })?;
+                guard.insert(space.clone(), CredSlot::InFlight(rx.clone()));
             }
-            Err(e) => {
-                if let Ok(mut guard) = self.creds.lock() {
-                    guard.remove(space);
-                }
-                let _ = tx.send(Some(Err(e.to_string())));
+            struct LeaderGuard<'a> {
+                creds: &'a Mutex<HashMap<SpaceRef, CredSlot>>,
+                space: SpaceRef,
+                rx: tokio::sync::watch::Receiver<Option<Result<Arc<CachedCredential>, String>>>,
+                completed: bool,
             }
+            impl Drop for LeaderGuard<'_> {
+                fn drop(&mut self) {
+                    if !self.completed
+                        && let Ok(mut guard) = self.creds.lock()
+                        && matches!(
+                            guard.get(&self.space),
+                            Some(CredSlot::InFlight(existing)) if existing.same_channel(&self.rx)
+                        )
+                    {
+                        guard.remove(&self.space);
+                    }
+                }
+            }
+            let mut leader_guard = LeaderGuard {
+                creds: &self.creds,
+                space: space.clone(),
+                rx,
+                completed: false,
+            };
+
+            let res = self.fetch_new_credential(space).await;
+            leader_guard.completed = true;
+            match &res {
+                Ok(cred) => {
+                    if let Ok(mut guard) = self.creds.lock()
+                        && matches!(
+                            guard.get(space),
+                            Some(CredSlot::InFlight(existing)) if existing.same_channel(&leader_guard.rx)
+                        )
+                    {
+                        guard.insert(space.clone(), CredSlot::Ready(Arc::clone(cred)));
+                    }
+                    let _ = tx.send(Some(Ok(Arc::clone(cred))));
+                }
+                Err(e) => {
+                    if let Ok(mut guard) = self.creds.lock()
+                        && matches!(
+                            guard.get(space),
+                            Some(CredSlot::InFlight(existing)) if existing.same_channel(&leader_guard.rx)
+                        )
+                    {
+                        guard.remove(space);
+                    }
+                    let _ = tx.send(Some(Err(e.to_string())));
+                }
+            }
+            return res;
         }
-        res
     }
 
     async fn fetch_new_credential(

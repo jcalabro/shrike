@@ -38,12 +38,30 @@ use crate::xrpc_server::{AuthContext, AuthVerifier, Output, ServerError};
 const CREDENTIAL_AUTH_PREFIX: &str = "Atproto-Space-Credential ";
 
 /// Verified Space Credential identity exposed in [`RequestContext::auth`].
+///
+/// For GET endpoints carrying `?space=`, [`SpaceCredentialAuth`] automatically
+/// verifies that the credential matches the query parameter. For POST
+/// procedures carrying `space` in the JSON body, handlers MUST call
+/// [`SpaceCredentials::require_space`] on the parsed body's `space` field.
 #[derive(Debug, Clone)]
 pub struct SpaceCredentials {
     pub space: SpaceRef,
     pub jti: String,
     pub credential_key: String,
     pub expires_at_sec: i64,
+}
+
+impl SpaceCredentials {
+    /// Enforce that this credential was issued for `expected` space.
+    pub fn require_space(&self, expected: &SpaceRef) -> Result<(), ServerError> {
+        if &self.space != expected {
+            return Err(
+                ServerError::forbidden("space credential does not match requested space")
+                    .with_name("InvalidToken"),
+            );
+        }
+        Ok(())
+    }
 }
 
 /// Bounded, thread-safe revocation set for Space Credential `jti`s.
@@ -68,15 +86,23 @@ impl RevocationSet {
     }
 
     /// Record a revoked `jti` until `expires_at_sec` (Unix seconds).
-    pub fn revoke(&self, jti: impl Into<String>, expires_at_sec: i64) {
+    ///
+    /// Returns `true` if recorded, or `false` if the set is saturated with
+    /// unexpired entries (never silently evicts live revocations).
+    #[must_use]
+    pub fn revoke(&self, jti: impl Into<String>, expires_at_sec: i64) -> bool {
         let now = now_sec();
-        if let Ok(mut map) = self.entries.lock() {
-            if map.len() >= self.max_entries {
-                map.retain(|_, exp| *exp > now);
-            }
-            if map.len() < self.max_entries {
-                map.insert(jti.into(), expires_at_sec);
-            }
+        let Ok(mut map) = self.entries.lock() else {
+            return false;
+        };
+        if map.len() >= self.max_entries {
+            map.retain(|_, exp| *exp > now);
+        }
+        if map.len() < self.max_entries {
+            map.insert(jti.into(), expires_at_sec);
+            true
+        } else {
+            false
         }
     }
 
@@ -140,11 +166,19 @@ impl<R: IdentityResolver + 'static> AuthVerifier for SpaceCredentialAuth<R> {
                 ServerError::auth_required("missing Signature header").with_name("InvalidToken")
             })?;
 
-            // Optional `space` query parameter check if present.
-            let expected_space = ctx
-                .params
-                .get("space")
-                .and_then(|s| SpaceRef::parse(s).ok());
+            // Validate `?space=` strictly when present (reject duplicate or malformed values).
+            let space_params = ctx.params.get_all("space");
+            let expected_space = match space_params {
+                [] => None,
+                [single] => Some(SpaceRef::parse(single).map_err(|e| {
+                    ServerError::invalid_request(format!("invalid space parameter: {e}"))
+                })?),
+                _ => {
+                    return Err(ServerError::invalid_request(
+                        "duplicate space query parameter",
+                    ));
+                }
+            };
 
             let verified =
                 verify_space_credential(jwt, expected_space.as_ref(), self.resolver.as_ref())
@@ -268,10 +302,17 @@ impl NotifyHub {
         Self::default()
     }
 
-    /// Register the expected opaque notification `token` for `space`.
-    pub fn register(&self, space: SpaceRef, token: String) {
+    /// Register the expected non-empty opaque notification `token` for `space`.
+    /// Returns `false` if `token` is empty.
+    pub fn register(&self, space: SpaceRef, token: String) -> bool {
+        if token.is_empty() {
+            return false;
+        }
         if let Ok(mut map) = self.tokens.lock() {
             map.insert(space, token);
+            true
+        } else {
+            false
         }
     }
 
@@ -315,14 +356,20 @@ impl NotifyHub {
 }
 
 /// Verify that a `ServiceAuth` caller invoking `com.atproto.managedspace.checkAccess`
-/// is the authority DID of `space`.
+/// is the authority DID of `space` and that the JWT is bound to that method.
 pub fn verify_managed_space_caller(
     claims: &ServiceJwtClaims,
     space: &SpaceRef,
 ) -> Result<(), ServerError> {
-    if claims.iss != space.space_did() {
+    let iss_did = claims.iss.split('#').next().unwrap_or(&claims.iss);
+    if iss_did != space.space_did() {
         return Err(ServerError::forbidden(
             "service auth issuer does not match space authority DID",
+        ));
+    }
+    if claims.lxm.as_deref() != Some("com.atproto.managedspace.checkAccess") {
+        return Err(ServerError::forbidden(
+            "service auth lxm must be com.atproto.managedspace.checkAccess",
         ));
     }
     Ok(())
