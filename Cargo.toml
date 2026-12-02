@@ -346,6 +346,10 @@ required-features = ["sync", "identity"]
 name = "jetstream_property_tests"
 required-features = ["jetstream"]
 
+[[test]]
+name = "backfill_integration"
+required-features = ["backfill"]
+
 [[bench]]
 name = "cbor_benchmarks"
 harness = false

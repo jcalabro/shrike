@@ -43,7 +43,7 @@
 //! | `identity` | DID resolution and handle verification |
 //! | `streaming` | Firehose and Jetstream WebSocket consumers with reconnection |
 //! | `sync` | Repository sync and commit verification |
-//! | `backfill` | Concurrent bulk repo downloading (engine scaffolding; download loop WIP) |
+//! | `backfill` | Fleet-wide concurrent repository enumeration and direct-PDS bulk downloading |
 //! | `labeling` | Label creation, signing, and verification |
 //! | `oauth` | OAuth2 authorization client (DPoP, PKCE, session management) and permission scopes |
 //! | `api` | Generated types for all Bluesky and AT Protocol lexicons |

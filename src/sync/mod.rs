@@ -13,7 +13,10 @@ pub mod state;
 pub mod verifier;
 pub mod verify;
 
-pub use client::SyncClient;
+pub use client::{
+    ListHostsPager, ListReposPager, MAX_CONSECUTIVE_EMPTY_PAGES, MAX_CURSOR_LENGTH,
+    MAX_LIST_METADATA_LENGTH, SyncClient,
+};
 pub use error::VerifierError;
 pub use invert::{
     CarBlockStore, DecodedCommitCar, check_op_cids, decode_commit_car, decode_sync_commit,
@@ -33,11 +36,21 @@ pub use verifier::{
     MAX_COMMIT_BLOCKS_BYTES, MAX_COMMIT_OPS, RepoCarStream, ResyncRateLimit, SyncRepoSource,
     VERIFIER_LOCK_STRIPES, Verifier, VerifierOp, VerifierOptions, VerifierPolicy, VerifierStats,
 };
-pub use verify::verify_blocks;
+pub use verify::{verify_blocks, verify_commit_with_directory};
 
 use crate::cbor::Cid;
 use crate::repo::Commit;
 use crate::syntax::{Nsid, RecordKey};
+
+/// Reports one malformed entry in an otherwise usable `listRepos` or `listHosts`
+/// page.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("sync: {endpoint} entry {index}: {message}")]
+pub struct ListEntryError {
+    pub endpoint: &'static str,
+    pub index: usize,
+    pub message: String,
+}
 
 /// Errors produced by the sync client and verifier.
 #[derive(Debug, thiserror::Error)]
@@ -50,6 +63,8 @@ pub enum SyncError {
     Verifier(#[source] Box<crate::sync::error::VerifierError>),
     #[error("state store error: {0}")]
     StateStore(#[from] crate::sync::state::StateStoreError),
+    #[error("{0}")]
+    ListEntry(#[from] ListEntryError),
     #[error("XRPC error: {0}")]
     Xrpc(#[from] crate::xrpc::Error),
     #[error("CAR error: {0}")]
@@ -96,4 +111,36 @@ pub struct RepoEntry {
     pub did: crate::syntax::Did,
     /// CID of the current head commit.
     pub head: Cid,
+}
+
+/// A single repository entry yielded by [`SyncClient::list_repos_pages`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListReposEntry {
+    pub did: crate::syntax::Did,
+    pub rev: String,
+    pub head: String,
+    pub active: bool,
+}
+
+/// One page yielded by [`SyncClient::list_repos_pages`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListReposPage {
+    pub entries: Vec<ListReposEntry>,
+    pub next_cursor: String,
+}
+
+/// One upstream host entry yielded by [`SyncClient::list_hosts_pages`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListHostsEntry {
+    pub hostname: String,
+    pub status: String,
+    pub account_count: i64,
+    pub seq: i64,
+}
+
+/// One page yielded by [`SyncClient::list_hosts_pages`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListHostsPage {
+    pub entries: Vec<ListHostsEntry>,
+    pub next_cursor: String,
 }

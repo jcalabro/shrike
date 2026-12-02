@@ -25,11 +25,13 @@
 mod auth;
 mod client;
 mod error;
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+pub mod http;
 mod ratelimit;
 mod retry;
 
 pub use auth::AuthInfo;
 pub use client::Client;
-pub use error::Error;
-pub use ratelimit::RateLimit;
+pub use error::{Error, is_rate_limited, is_transient, retry_after};
+pub use ratelimit::{MAX_SERVER_DIRECTED_DELAY, RateLimit};
 pub use retry::RetryPolicy;

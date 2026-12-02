@@ -20,6 +20,25 @@ pub fn verify_blocks(repo: &DownloadedRepo) -> Result<(), SyncError> {
     Ok(())
 }
 
+/// Verify a commit's signature against the signing key resolved for
+/// `commit.did` from `dir`.
+pub async fn verify_commit_with_directory(
+    dir: &crate::identity::Directory,
+    commit: &crate::repo::Commit,
+) -> Result<(), SyncError> {
+    let identity = dir.lookup_did(&commit.did).await?;
+    let pubkey = identity.signing_key().ok_or_else(|| {
+        SyncError::Verification(format!("no signing key found for {}", commit.did))
+    })?;
+    commit.verify(pubkey).map_err(|e| {
+        SyncError::Verification(format!(
+            "signature verification failed for {}: {e}",
+            commit.did
+        ))
+    })?;
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,

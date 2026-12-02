@@ -1,10 +1,14 @@
+use std::time::Duration;
+
 use serde::Deserialize;
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::RwLock;
 
 use crate::xrpc::auth::AuthInfo;
 use crate::xrpc::error::Error;
-use crate::xrpc::ratelimit::RateLimit;
+use crate::xrpc::ratelimit::{
+    MAX_SERVER_DIRECTED_DELAY, ParsedRateLimit, RateLimit, RateLimitKey, RateLimitState,
+};
 use crate::xrpc::retry::RetryPolicy;
 
 const MAX_RESPONSE_BODY: u64 = 5 << 20; // 5 MB for JSON
@@ -39,10 +43,20 @@ pub struct Client {
     host: String,
     auth: RwLock<Option<AuthInfo>>,
     retry: RetryPolicy,
+    /// Optional ceiling overriding how long one server-reported reset may park
+    /// this client's requests to a `(host, nsid)` quota. `None` uses
+    /// `min(retry.max_delay, MAX_SERVER_DIRECTED_DELAY)`.
+    max_rate_limit_wait: Option<Duration>,
+    /// Fraction of each reported `RateLimit-Limit` left unused (0.0..=1.0).
+    /// When `remaining <= floor(limit * reserve)`, the quota parks so other
+    /// clients sharing the same IP/quota keep headroom.
+    rate_limit_reserve: f64,
     /// Most recent rate-limit snapshot advertised by the server (`RateLimit-*`
     /// headers), updated on every response. Lets callers pace themselves before
     /// hitting a 429.
     rate_limit: RwLock<Option<RateLimit>>,
+    /// Per-`(host, nsid)` proactive rate-limit parking state.
+    rl_state: RateLimitState,
 }
 
 impl Client {
@@ -54,7 +68,10 @@ impl Client {
             host: host.to_owned(),
             auth: RwLock::new(None),
             retry: RetryPolicy::default(),
+            max_rate_limit_wait: None,
+            rate_limit_reserve: 0.0,
             rate_limit: RwLock::new(None),
+            rl_state: RateLimitState::new(),
         }
     }
 
@@ -66,7 +83,10 @@ impl Client {
             host: host.to_owned(),
             auth: RwLock::new(Some(auth)),
             retry: RetryPolicy::default(),
+            max_rate_limit_wait: None,
+            rate_limit_reserve: 0.0,
             rate_limit: RwLock::new(None),
+            rl_state: RateLimitState::new(),
         }
     }
 
@@ -77,8 +97,88 @@ impl Client {
             host: host.to_owned(),
             auth: RwLock::new(None),
             retry,
+            max_rate_limit_wait: None,
+            rate_limit_reserve: 0.0,
             rate_limit: RwLock::new(None),
+            rl_state: RateLimitState::new(),
         }
+    }
+
+    /// Create an unauthenticated client backed by a custom [`reqwest::Client`]
+    /// (for example, a shared fleet connection pool from
+    /// [`http::bulk_download_client_builder`](super::http::bulk_download_client_builder)).
+    pub fn with_http_client(host: &str, http: reqwest::Client) -> Self {
+        Client {
+            http,
+            host: host.to_owned(),
+            auth: RwLock::new(None),
+            retry: RetryPolicy::default(),
+            max_rate_limit_wait: None,
+            rate_limit_reserve: 0.0,
+            rate_limit: RwLock::new(None),
+            rl_state: RateLimitState::new(),
+        }
+    }
+
+    /// Override the retry policy on this client.
+    pub fn with_retry_policy(mut self, retry: RetryPolicy) -> Self {
+        self.retry = retry;
+        self
+    }
+
+    /// Override how long one server-reported reset may park this client's
+    /// requests to a `(host, nsid)` quota.
+    ///
+    /// Bulk callers (such as the backfill engine) raise this to a PDS's full
+    /// rate-limit window (e.g., 10 minutes) rather than waking into a quota
+    /// known to be spent.
+    pub fn with_max_rate_limit_wait(mut self, max_wait: Duration) -> Self {
+        self.max_rate_limit_wait = Some(max_wait);
+        self
+    }
+
+    /// Set the fraction of each reported `RateLimit-Limit` to leave unused
+    /// (clamped to `0.0..=1.0`).
+    ///
+    /// When `RateLimit-Remaining` falls to `floor(limit * reserve)`, the client
+    /// parks that `(host, nsid)` quota so other clients behind the same IP
+    /// address (such as a live firehose consumer) keep headroom.
+    pub fn with_rate_limit_reserve(mut self, reserve: f64) -> Self {
+        self.rate_limit_reserve = if reserve.is_finite() {
+            reserve.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self
+    }
+
+    /// The base host URL configured for this client.
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// Remaining park duration for `nsid` on this client's configured host, or
+    /// `None` if `nsid` is not currently parked by an exhausted quota.
+    pub fn rate_limited_remaining(&self, nsid: &str) -> Option<Duration> {
+        let key = RateLimitKey {
+            host: host_of_url(&self.host),
+            nsid: nsid.to_owned(),
+        };
+        self.rl_state.parked_remaining(&key)
+    }
+
+    /// Sleep while `nsid` is parked for this client's host and return how long
+    /// was waited.
+    ///
+    /// Callers that hold a shared resource across a request (such as a
+    /// fleet-wide download slot) call this first so a parked host waits
+    /// without holding what other hosts need.
+    pub async fn wait_rate_limit(&self, nsid: &str) -> Duration {
+        let key = RateLimitKey {
+            host: host_of_url(&self.host),
+            nsid: nsid.to_owned(),
+        };
+        self.rl_state.wait(&key).await
     }
 
     /// The most recent rate-limit snapshot advertised by the server, if any.
@@ -90,10 +190,32 @@ impl Client {
         self.rate_limit.read().await.clone()
     }
 
-    /// Capture the server's `RateLimit-*` headers from a response, if present.
-    async fn record_rate_limit(&self, resp: &reqwest::Response) {
+    fn rate_limit_ceiling(&self) -> Duration {
+        match self.max_rate_limit_wait {
+            Some(max_wait) => max_wait,
+            None => self.retry.max_delay.min(MAX_SERVER_DIRECTED_DELAY),
+        }
+    }
+
+    /// Capture the server's `RateLimit-*` / `Retry-After` headers from a
+    /// response, updating both the latest snapshot and the per-`(host, nsid)`
+    /// proactive park state.
+    async fn record_rate_limit(&self, resp: &reqwest::Response, nsid: &str) {
         if let Some(rl) = RateLimit::from_headers(resp.headers()) {
             *self.rate_limit.write().await = Some(rl);
+        }
+        if let Some(parsed) = ParsedRateLimit::from_headers(resp.headers()) {
+            let host = resp_host(resp);
+            let key = RateLimitKey {
+                host,
+                nsid: nsid.to_owned(),
+            };
+            self.rl_state.update(
+                key,
+                &parsed,
+                self.rate_limit_ceiling(),
+                self.rate_limit_reserve,
+            );
         }
     }
 
@@ -124,11 +246,8 @@ impl Client {
     }
 
     fn parse_retry_after(resp: &reqwest::Response) -> Option<std::time::Duration> {
-        resp.headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok())
-            .map(std::time::Duration::from_secs)
+        let parsed = ParsedRateLimit::from_headers(resp.headers())?;
+        parsed.wait_duration_at(crate::platform::unix_time_millis())
     }
 
     async fn parse_error_response(resp: reqwest::Response) -> Error {
@@ -223,8 +342,16 @@ impl Client {
         let bearer = self.bearer().await;
         let max_retries = self.retry.max_retries;
 
+        let req_key = RateLimitKey {
+            host: host_of_url(&self.host),
+            nsid: nsid.to_owned(),
+        };
+
         let mut last_err: Option<Error> = None;
         for attempt in 0..=max_retries {
+            if attempt == 0 {
+                self.rl_state.wait(&req_key).await;
+            }
             if attempt > 0 {
                 // Honor a server-supplied Retry-After (from the previous 429/503)
                 // as a floor over the exponential backoff, with jitter.
@@ -247,7 +374,7 @@ impl Client {
                 }
             };
 
-            self.record_rate_limit(&resp).await;
+            self.record_rate_limit(&resp, nsid).await;
             let status = resp.status();
 
             if status.is_success() {
@@ -315,7 +442,7 @@ impl Client {
                 }
             };
 
-            self.record_rate_limit(&resp).await;
+            self.record_rate_limit(&resp, nsid).await;
             let status = resp.status();
 
             if status.is_success() {
@@ -394,7 +521,7 @@ impl Client {
                 }
             };
 
-            self.record_rate_limit(&resp).await;
+            self.record_rate_limit(&resp, nsid).await;
             let status = resp.status();
 
             if status.is_success() {
@@ -441,7 +568,8 @@ impl Client {
             .body(body_bytes);
         let resp = crate::outbound::apply_user_agent(rb).send().await?;
 
-        self.record_rate_limit(&resp).await;
+        self.record_rate_limit(&resp, "com.atproto.server.createSession")
+            .await;
         let status = resp.status();
         if status.is_success() {
             let auth: AuthInfo = Self::read_json(resp).await?;
@@ -465,7 +593,8 @@ impl Client {
 
         let resp = rb.send().await?;
 
-        self.record_rate_limit(&resp).await;
+        self.record_rate_limit(&resp, "com.atproto.server.refreshSession")
+            .await;
         let status = resp.status();
         if status.is_success() {
             let auth: AuthInfo = Self::read_json(resp).await?;
@@ -489,7 +618,8 @@ impl Client {
 
         let resp = rb.send().await?;
 
-        self.record_rate_limit(&resp).await;
+        self.record_rate_limit(&resp, "com.atproto.server.deleteSession")
+            .await;
         let status = resp.status();
         if status.is_success() {
             let mut guard = self.auth.write().await;
@@ -498,6 +628,27 @@ impl Client {
         }
 
         Err(Self::parse_error_response(resp).await)
+    }
+}
+
+/// Extract `host` (or `host:port`) from a base URL, or `""` if unparseable.
+fn host_of_url(base: &str) -> String {
+    reqwest::Url::parse(base)
+        .ok()
+        .map(|u| host_port_of_url(&u))
+        .unwrap_or_default()
+}
+
+/// Extract the final post-redirect host (`host` or `host:port`) from a response.
+fn resp_host(resp: &reqwest::Response) -> String {
+    host_port_of_url(resp.url())
+}
+
+fn host_port_of_url(u: &reqwest::Url) -> String {
+    match (u.host_str(), u.port()) {
+        (Some(h), Some(p)) => format!("{h}:{p}"),
+        (Some(h), None) => h.to_owned(),
+        (None, _) => String::new(),
     }
 }
 
