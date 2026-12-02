@@ -6,7 +6,7 @@ pub struct SpaceNotifyCredentialsRevokedInput {
     /// The IDs (jti) of the revoked credentials.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub credentials: Vec<String>,
-    pub space: String,
+    pub space: crate::syntax::SpaceRef,
     /// Extra fields not defined in the schema.
     #[serde(flatten)]
     pub extra: std::collections::HashMap<String, serde_json::Value>,

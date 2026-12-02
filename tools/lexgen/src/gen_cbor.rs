@@ -1578,6 +1578,7 @@ fn classify_field(ctx: &GenContext<'_>, field: &FieldSchema, rust_type: &str) ->
             Some("did") => FieldKind::SyntaxText("crate::syntax::Did".into()),
             Some("handle") => FieldKind::SyntaxText("crate::syntax::Handle".into()),
             Some("at-uri") => FieldKind::SyntaxText("crate::syntax::AtUri".into()),
+            Some("space-ref") => FieldKind::SyntaxText("crate::syntax::SpaceRef".into()),
             Some("nsid") => FieldKind::SyntaxText("crate::syntax::Nsid".into()),
             Some("tid") => FieldKind::SyntaxText("crate::syntax::Tid".into()),
             Some("language") => FieldKind::SyntaxText("crate::syntax::Language".into()),

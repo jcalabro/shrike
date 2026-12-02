@@ -8,7 +8,7 @@ pub struct SpaceDefsCommit {
     pub data: crate::api::Bytes,
     pub repo: crate::syntax::Did,
     pub rev: crate::syntax::Tid,
-    pub space: String,
+    pub space: crate::syntax::SpaceRef,
     /// Commit format version, currently 1.
     pub ver: i64,
     /// Extra fields not defined in the schema (JSON).
@@ -43,7 +43,7 @@ impl SpaceDefsCommit {
             crate::cbor::Encoder::new(&mut *buf).encode_text("repo")?;
             crate::cbor::Encoder::new(&mut *buf).encode_text(self.repo.as_str())?;
             crate::cbor::Encoder::new(&mut *buf).encode_text("space")?;
-            crate::cbor::Encoder::new(&mut *buf).encode_text(&self.space)?;
+            crate::cbor::Encoder::new(&mut *buf).encode_text(self.space.as_str())?;
         } else {
             // Slow path: merge known fields with extra_cbor, sort, encode.
             let mut pairs: Vec<(&str, Vec<u8>)> = Vec::new();
@@ -72,7 +72,7 @@ impl SpaceDefsCommit {
             }
             {
                 let mut vbuf = Vec::new();
-                crate::cbor::Encoder::new(&mut vbuf).encode_text(&self.space)?;
+                crate::cbor::Encoder::new(&mut vbuf).encode_text(self.space.as_str())?;
                 pairs.push(("space", vbuf));
             }
             for (k, v) in &self.extra_cbor {
@@ -102,7 +102,7 @@ impl SpaceDefsCommit {
         let mut field_ver: Option<i64> = None;
         let mut field_data: Option<crate::api::Bytes> = None;
         let mut field_repo: Option<crate::syntax::Did> = None;
-        let mut field_space: Option<String> = None;
+        let mut field_space: Option<crate::syntax::SpaceRef> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
@@ -163,7 +163,10 @@ impl SpaceDefsCommit {
                 "space" => {
                     let value = decoder.decode()?;
                     if let crate::cbor::Value::Text(s) = value {
-                        field_space = Some(s.to_string());
+                        field_space = Some(
+                            crate::syntax::SpaceRef::try_from(s)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
@@ -213,7 +216,7 @@ impl SpaceDefsCommit {
         let mut field_ver: Option<i64> = None;
         let mut field_data: Option<crate::api::Bytes> = None;
         let mut field_repo: Option<crate::syntax::Did> = None;
-        let mut field_space: Option<String> = None;
+        let mut field_space: Option<crate::syntax::SpaceRef> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         for (key, value) in entries {
@@ -264,7 +267,10 @@ impl SpaceDefsCommit {
                 }
                 "space" => {
                     if let crate::cbor::Value::Text(s) = value {
-                        field_space = Some(s.to_string());
+                        field_space = Some(
+                            crate::syntax::SpaceRef::try_from(s)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
@@ -305,7 +311,7 @@ pub struct SpaceDefsCommitCborView<'a> {
     pub ver: i64,
     pub data: crate::api::Bytes,
     pub repo: crate::syntax::Did,
-    pub space: &'a str,
+    pub space: crate::syntax::SpaceRef,
     pub extra_cbor: Vec<(&'a str, &'a [u8])>,
     raw_cbor: &'a [u8],
 }
@@ -325,7 +331,7 @@ impl<'a> SpaceDefsCommitCborView<'a> {
             ver: self.ver,
             data: self.data.clone(),
             repo: self.repo.clone(),
-            space: self.space.to_owned(),
+            space: self.space.clone(),
             extra: std::collections::HashMap::new(),
             extra_cbor: self
                 .extra_cbor
@@ -347,7 +353,7 @@ impl<'a> SpaceDefsCommitCborView<'a> {
         let mut field_ver: Option<i64> = None;
         let mut field_data: Option<crate::api::Bytes> = None;
         let mut field_repo: Option<crate::syntax::Did> = None;
-        let mut field_space: Option<&'a str> = None;
+        let mut field_space: Option<crate::syntax::SpaceRef> = None;
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x63\x72\x65\x76", |decoder| {
@@ -405,7 +411,15 @@ impl<'a> SpaceDefsCommitCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x65\x73\x70\x61\x63\x65", |decoder| {
-            field_space = Some(decoder.text()?);
+            let value = decoder.decode()?;
+            if let crate::cbor::Value::Text(s) = value {
+                field_space = Some(
+                    crate::syntax::SpaceRef::try_from(s)
+                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                );
+            } else {
+                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+            }
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
@@ -463,7 +477,15 @@ impl<'a> SpaceDefsCommitCborView<'a> {
                     }
                 }
                 b"space" => {
-                    field_space = Some(decoder.text()?);
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_space = Some(
+                            crate::syntax::SpaceRef::try_from(s)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
                 }
                 _ => {
                     let key = core::str::from_utf8(key).map_err(|_| {

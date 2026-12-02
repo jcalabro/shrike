@@ -169,18 +169,19 @@ pub fn gen_procedure(
     .ok();
 
     if is_blob_input {
-        let call = if has_params {
-            format!(
-                "client.procedure_raw_with_params({:?}, params, body, content_type).await?",
-                ctx.schema.id
-            )
-        } else {
-            format!(
-                "client.procedure_raw({:?}, body, content_type).await?",
-                ctx.schema.id
-            )
-        };
+        let params_val = if has_params { "params" } else { "&()" };
         if has_output {
+            let call = if has_params {
+                format!(
+                    "client.procedure_raw_with_params({:?}, params, body, content_type).await?",
+                    ctx.schema.id
+                )
+            } else {
+                format!(
+                    "client.procedure_raw({:?}, body, content_type).await?",
+                    ctx.schema.id
+                )
+            };
             writeln!(out, "    let v = {call};").ok();
             writeln!(
                 out,
@@ -188,28 +189,56 @@ pub fn gen_procedure(
             )
             .ok();
         } else if has_binary_output {
-            writeln!(out, "    let v = {call};").ok();
-            writeln!(out, "    Ok(v.to_string().into_bytes())").ok();
+            writeln!(
+                out,
+                "    client.procedure_raw_bytes_with_params({:?}, {params_val}, body, content_type).await",
+                ctx.schema.id
+            )
+            .ok();
         } else {
+            let call = if has_params {
+                format!(
+                    "client.procedure_raw_with_params({:?}, params, body, content_type).await?",
+                    ctx.schema.id
+                )
+            } else {
+                format!(
+                    "client.procedure_raw({:?}, body, content_type).await?",
+                    ctx.schema.id
+                )
+            };
             writeln!(out, "    let _ = {call};").ok();
             writeln!(out, "    Ok(())").ok();
         }
     } else {
         let input_val = if has_input { "input" } else { "&()" };
-        let call = if has_params {
-            format!(
-                "client.procedure_with_params({:?}, params, {input_val}).await",
-                ctx.schema.id
-            )
-        } else {
-            format!("client.procedure({:?}, {input_val}).await", ctx.schema.id)
-        };
+        let params_val = if has_params { "params" } else { "&()" };
         if has_output {
+            let call = if has_params {
+                format!(
+                    "client.procedure_with_params({:?}, params, {input_val}).await",
+                    ctx.schema.id
+                )
+            } else {
+                format!("client.procedure({:?}, {input_val}).await", ctx.schema.id)
+            };
             writeln!(out, "    {call}").ok();
         } else if has_binary_output {
-            writeln!(out, "    let v: serde_json::Value = {call}?;").ok();
-            writeln!(out, "    Ok(v.to_string().into_bytes())").ok();
+            writeln!(
+                out,
+                "    client.procedure_bytes_with_params({:?}, {params_val}, {input_val}).await",
+                ctx.schema.id
+            )
+            .ok();
         } else {
+            let call = if has_params {
+                format!(
+                    "client.procedure_with_params({:?}, params, {input_val}).await",
+                    ctx.schema.id
+                )
+            } else {
+                format!("client.procedure({:?}, {input_val}).await", ctx.schema.id)
+            };
             writeln!(out, "    let _: serde_json::Value = {call}?;").ok();
             writeln!(out, "    Ok(())").ok();
         }

@@ -7,7 +7,7 @@ pub struct SpacePutRecordInput {
     pub record: serde_json::Value,
     pub repo: crate::syntax::Did,
     pub rkey: crate::syntax::RecordKey,
-    pub space: String,
+    pub space: crate::syntax::SpaceRef,
     /// Can be set to 'false' to skip Lexicon schema validation of record data, 'true' to require it, or leave unset to validate only for known Lexicons.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validate: Option<bool>,

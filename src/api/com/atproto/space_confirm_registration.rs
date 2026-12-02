@@ -4,7 +4,7 @@
 #[serde(rename_all = "camelCase")]
 pub struct SpaceConfirmRegistrationInput {
     pub challenge: String,
-    pub space: String,
+    pub space: crate::syntax::SpaceRef,
     pub token: String,
     /// Extra fields not defined in the schema.
     #[serde(flatten)]

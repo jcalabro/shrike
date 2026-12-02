@@ -5,7 +5,7 @@
 pub struct MemberspacePutMembersInput {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<crate::api::com::atproto::MemberspaceDefsMember>,
-    pub space: String,
+    pub space: crate::syntax::SpaceRef,
     /// Extra fields not defined in the schema.
     #[serde(flatten)]
     pub extra: std::collections::HashMap<String, serde_json::Value>,

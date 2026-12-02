@@ -6,7 +6,7 @@ pub struct SpaceDeleteRecordInput {
     pub collection: crate::syntax::Nsid,
     pub repo: crate::syntax::Did,
     pub rkey: crate::syntax::RecordKey,
-    pub space: String,
+    pub space: crate::syntax::SpaceRef,
     /// Extra fields not defined in the schema.
     #[serde(flatten)]
     pub extra: std::collections::HashMap<String, serde_json::Value>,

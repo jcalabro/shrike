@@ -3,7 +3,7 @@
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpaceNotifySpaceUpdateInput {
-    pub space: String,
+    pub space: crate::syntax::SpaceRef,
     /// The token the endpoint was registered with.
     pub token: String,
     pub update: SpaceNotifySpaceUpdateInputUpdateUnion,

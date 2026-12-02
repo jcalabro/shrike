@@ -341,4 +341,53 @@ mod tests {
         assert!(code.contains("pub uri:"), "code:\n{code}");
         assert!(code.contains("pub cid:"), "code:\n{code}");
     }
+
+    #[test]
+    fn gen_space_and_permission_set_defs() {
+        let space_json = r#"{
+            "lexicon": 1,
+            "id": "org.example.forum",
+            "defs": {
+                "main": {
+                    "type": "space",
+                    "key": "tid",
+                    "collections": ["org.example.post", "org.example.reply"]
+                }
+            }
+        }"#;
+        let ps_json = r#"{
+            "lexicon": 1,
+            "id": "org.example.forumAccess",
+            "defs": {
+                "main": {
+                    "type": "permission-set",
+                    "permissions": []
+                }
+            }
+        }"#;
+        let space_schema: Schema = serde_json::from_str(space_json).unwrap();
+        let ps_schema: Schema = serde_json::from_str(ps_json).unwrap();
+        let mut schemas = HashMap::new();
+        schemas.insert(space_schema.id.clone(), space_schema);
+        schemas.insert(ps_schema.id.clone(), ps_schema);
+        let cfg = Config {
+            packages: vec![crate::config::PackageConfig {
+                prefix: "org.example".into(),
+                module: "org::example".into(),
+                out_dir: "src/api/org/example".into(),
+            }],
+        };
+        let files = generate(&cfg, &schemas).unwrap();
+        let space_code = &files["src/api/org/example/forum.rs"];
+        assert!(
+            space_code.contains("pub const FORUM: &str = \"org.example.forum\";"),
+            "{space_code}"
+        );
+        assert!(space_code.contains("pub const FORUM_COLLECTIONS: &[&str] = &[\"org.example.post\", \"org.example.reply\"];"), "{space_code}");
+        let ps_code = &files["src/api/org/example/forum_access.rs"];
+        assert!(
+            ps_code.contains("pub const FORUM_ACCESS: &str = \"org.example.forumAccess\";"),
+            "{ps_code}"
+        );
+    }
 }

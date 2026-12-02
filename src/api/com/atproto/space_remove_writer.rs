@@ -4,7 +4,7 @@
 #[serde(rename_all = "camelCase")]
 pub struct SpaceRemoveWriterInput {
     pub repo: crate::syntax::Did,
-    pub space: String,
+    pub space: crate::syntax::SpaceRef,
     /// Extra fields not defined in the schema.
     #[serde(flatten)]
     pub extra: std::collections::HashMap<String, serde_json::Value>,

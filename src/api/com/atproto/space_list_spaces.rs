@@ -44,7 +44,7 @@ pub struct SpaceListSpacesSpaceView {
     /// The current revision of the account's repo in the space, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_rev: Option<crate::syntax::Tid>,
-    pub space: String,
+    pub space: crate::syntax::SpaceRef,
     /// The current revision of the space. Only included if the account is the space's authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space_rev: Option<crate::syntax::Tid>,
@@ -84,7 +84,7 @@ impl SpaceListSpacesSpaceView {
                 }
             }
             crate::cbor::Encoder::new(&mut *buf).encode_text("space")?;
-            crate::cbor::Encoder::new(&mut *buf).encode_text(&self.space)?;
+            crate::cbor::Encoder::new(&mut *buf).encode_text(self.space.as_str())?;
             if self.repo_rev.is_some() {
                 crate::cbor::Encoder::new(&mut *buf).encode_text("repoRev")?;
                 if let Some(ref val) = self.repo_rev {
@@ -115,7 +115,7 @@ impl SpaceListSpacesSpaceView {
             }
             {
                 let mut vbuf = Vec::new();
-                crate::cbor::Encoder::new(&mut vbuf).encode_text(&self.space)?;
+                crate::cbor::Encoder::new(&mut vbuf).encode_text(self.space.as_str())?;
                 pairs.push(("space", vbuf));
             }
             if self.repo_rev.is_some() {
@@ -162,7 +162,7 @@ impl SpaceListSpacesSpaceView {
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
         let mut field_data: Option<crate::api::Bytes> = None;
-        let mut field_space: Option<String> = None;
+        let mut field_space: Option<crate::syntax::SpaceRef> = None;
         let mut field_repo_rev: Option<crate::syntax::Tid> = None;
         let mut field_space_rev: Option<crate::syntax::Tid> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
@@ -183,7 +183,10 @@ impl SpaceListSpacesSpaceView {
                 "space" => {
                     let value = decoder.decode()?;
                     if let crate::cbor::Value::Text(s) = value {
-                        field_space = Some(s.to_string());
+                        field_space = Some(
+                            crate::syntax::SpaceRef::try_from(s)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
@@ -243,7 +246,7 @@ impl SpaceListSpacesSpaceView {
         };
 
         let mut field_data: Option<crate::api::Bytes> = None;
-        let mut field_space: Option<String> = None;
+        let mut field_space: Option<crate::syntax::SpaceRef> = None;
         let mut field_repo_rev: Option<crate::syntax::Tid> = None;
         let mut field_space_rev: Option<crate::syntax::Tid> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
@@ -261,7 +264,10 @@ impl SpaceListSpacesSpaceView {
                 }
                 "space" => {
                     if let crate::cbor::Value::Text(s) = value {
-                        field_space = Some(s.to_string());
+                        field_space = Some(
+                            crate::syntax::SpaceRef::try_from(s)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
@@ -310,7 +316,7 @@ impl SpaceListSpacesSpaceView {
 #[derive(Debug)]
 pub struct SpaceListSpacesSpaceViewCborView<'a> {
     pub data: Option<crate::api::Bytes>,
-    pub space: &'a str,
+    pub space: crate::syntax::SpaceRef,
     pub repo_rev: Option<crate::syntax::Tid>,
     pub space_rev: Option<crate::syntax::Tid>,
     pub extra_cbor: Vec<(&'a str, &'a [u8])>,
@@ -329,7 +335,7 @@ impl<'a> SpaceListSpacesSpaceViewCborView<'a> {
     pub fn to_owned(&self) -> Result<SpaceListSpacesSpaceView, crate::cbor::CborError> {
         Ok(SpaceListSpacesSpaceView {
             data: self.data.clone(),
-            space: self.space.to_owned(),
+            space: self.space.clone(),
             repo_rev: self.repo_rev,
             space_rev: self.space_rev,
             extra: std::collections::HashMap::new(),
@@ -350,7 +356,7 @@ impl<'a> SpaceListSpacesSpaceViewCborView<'a> {
     ) -> Result<Self, crate::cbor::CborError> {
         let start = decoder.position();
         let mut field_data: Option<crate::api::Bytes> = None;
-        let mut field_space: Option<&'a str> = None;
+        let mut field_space: Option<crate::syntax::SpaceRef> = None;
         let mut field_repo_rev: Option<crate::syntax::Tid> = None;
         let mut field_space_rev: Option<crate::syntax::Tid> = None;
         let mut extra_cbor = Vec::new();
@@ -367,7 +373,15 @@ impl<'a> SpaceListSpacesSpaceViewCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x65\x73\x70\x61\x63\x65", |decoder| {
-            field_space = Some(decoder.text()?);
+            let value = decoder.decode()?;
+            if let crate::cbor::Value::Text(s) = value {
+                field_space = Some(
+                    crate::syntax::SpaceRef::try_from(s)
+                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                );
+            } else {
+                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+            }
             Ok(())
         })?;
         entries.try_field(b"\x67\x72\x65\x70\x6f\x52\x65\x76", |decoder| {
@@ -407,7 +421,15 @@ impl<'a> SpaceListSpacesSpaceViewCborView<'a> {
                     }
                 }
                 b"space" => {
-                    field_space = Some(decoder.text()?);
+                    let value = decoder.decode()?;
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_space = Some(
+                            crate::syntax::SpaceRef::try_from(s)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
                 }
                 b"repoRev" => {
                     let value = decoder.decode()?;

@@ -7,7 +7,7 @@ pub struct SpaceNotifyRepoUpdateInput {
     pub data: crate::api::Bytes,
     pub repo: crate::syntax::Did,
     pub repo_rev: crate::syntax::Tid,
-    pub space: String,
+    pub space: crate::syntax::SpaceRef,
     /// Extra fields not defined in the schema.
     #[serde(flatten)]
     pub extra: std::collections::HashMap<String, serde_json::Value>,

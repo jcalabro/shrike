@@ -13,7 +13,7 @@ pub struct SpaceAuthorizeSpaceSyncInput {
     /// Register an endpoint to be notified of updates to the space via notifySpaceUpdate. The registration stays active while this credential is valid. After it expires, the endpoint receives only a prompt to reauthorize, or notice of the space's deletion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<SpaceAuthorizeSpaceSyncNotify>,
-    pub space: String,
+    pub space: crate::syntax::SpaceRef,
     /// Extra fields not defined in the schema.
     #[serde(flatten)]
     pub extra: std::collections::HashMap<String, serde_json::Value>,

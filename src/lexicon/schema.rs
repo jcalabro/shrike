@@ -62,16 +62,14 @@ pub struct SpaceDef {
     #[serde(default)]
     pub description: Option<String>,
     /// Recommended space key type (e.g., `"tid"`, `"any"`, `"literal:self"`).
-    #[serde(default)]
-    pub key: Option<String>,
-    /// Human-readable display title (1..=64 chars when present).
+    pub key: String,
+    /// Human-readable display title (1..=64 UTF-8 bytes when present).
     #[serde(default)]
     pub title: Option<String>,
     /// Localized titles keyed by BCP 47 language tag.
     #[serde(default, rename = "title:lang")]
     pub title_lang: Option<HashMap<String, String>>,
     /// Recommended record collection NSIDs for this space type.
-    #[serde(default)]
     pub collections: Vec<String>,
 }
 

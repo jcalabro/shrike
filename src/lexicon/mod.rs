@@ -794,6 +794,57 @@ mod tests {
                 .add_schema(non_main_ps.to_string().as_bytes())
                 .is_err()
         );
+
+        // Space requires key and collections, valid keys, 1..=64 UTF-8 byte title, valid title:lang
+        for bad_space in [
+            // missing key
+            serde_json::json!({"lexicon":1,"id":"org.example.s1","defs":{"main":{"type":"space","collections":[]}}}),
+            // missing collections
+            serde_json::json!({"lexicon":1,"id":"org.example.s2","defs":{"main":{"type":"space","key":"tid"}}}),
+            // invalid keys
+            serde_json::json!({"lexicon":1,"id":"org.example.s3","defs":{"main":{"type":"space","key":"foo","collections":[]}}}),
+            serde_json::json!({"lexicon":1,"id":"org.example.s4","defs":{"main":{"type":"space","key":"literal:","collections":[]}}}),
+            serde_json::json!({"lexicon":1,"id":"org.example.s5","defs":{"main":{"type":"space","key":"literal:.","collections":[]}}}),
+            // 0-byte title and 65-byte title (including multibyte)
+            serde_json::json!({"lexicon":1,"id":"org.example.s6","defs":{"main":{"type":"space","key":"tid","title":"","collections":[]}}}),
+            serde_json::json!({"lexicon":1,"id":"org.example.s7","defs":{"main":{"type":"space","key":"tid","title":"a".repeat(65),"collections":[]}}}),
+            serde_json::json!({"lexicon":1,"id":"org.example.s8","defs":{"main":{"type":"space","key":"tid","title":"あ".repeat(22),"collections":[]}}}),
+            // invalid title:lang key
+            serde_json::json!({"lexicon":1,"id":"org.example.s9","defs":{"main":{"type":"space","key":"tid","title:lang":{"not_a_lang!":"x"},"collections":[]}}}),
+        ] {
+            assert!(
+                catalog
+                    .add_schema(bad_space.to_string().as_bytes())
+                    .is_err(),
+                "expected invalid space schema: {bad_space}"
+            );
+        }
+
+        // Permission-set negative cases: bad type, empty resource, bad authority/skey/action/manage,
+        // unknown param, non-param value, missing/non-string spaceType, non-string collection item
+        for bad_perm in [
+            serde_json::json!({"type":"other","resource":"space","spaceType":"org.example.forum"}),
+            serde_json::json!({"type":"permission","resource":""}),
+            serde_json::json!({"type":"permission","resource":"space"}),
+            serde_json::json!({"type":"permission","resource":"space","spaceType":123}),
+            serde_json::json!({"type":"permission","resource":"space","spaceType":"org.example.forum","authority":"alice.bsky.social"}),
+            serde_json::json!({"type":"permission","resource":"space","spaceType":"org.example.forum","skey":".."}),
+            serde_json::json!({"type":"permission","resource":"space","spaceType":"org.example.forum","action":"write"}),
+            serde_json::json!({"type":"permission","resource":"space","spaceType":"org.example.forum","manage":"read"}),
+            serde_json::json!({"type":"permission","resource":"space","spaceType":"org.example.forum","unknownParam":"x"}),
+            serde_json::json!({"type":"permission","resource":"space","spaceType":"org.example.forum","collection":[123]}),
+            serde_json::json!({"type":"permission","resource":"repo","nested":{"a":1}}),
+        ] {
+            let doc = serde_json::json!({
+                "lexicon": 1,
+                "id": "org.example.badPerm",
+                "defs": {"main": {"type": "permission-set", "permissions": [bad_perm]}}
+            });
+            assert!(
+                catalog.add_schema(doc.to_string().as_bytes()).is_err(),
+                "expected invalid permission-set: {doc}"
+            );
+        }
     }
 
     #[test]

@@ -506,6 +506,32 @@ impl Client {
             .await
     }
 
+    /// Execute an XRPC procedure with query parameters, JSON input, and raw binary output.
+    pub async fn procedure_bytes_with_params<P: Serialize + ?Sized, I: Serialize>(
+        &self,
+        nsid: &str,
+        params: &P,
+        input: &I,
+    ) -> Result<Vec<u8>, Error> {
+        let body = serde_json::to_vec(input)?;
+        self.procedure_raw_bytes_with_params(nsid, params, body, "application/json")
+            .await
+    }
+
+    /// Execute an XRPC procedure with query parameters, raw binary input, and raw binary output.
+    pub async fn procedure_raw_bytes_with_params<P: Serialize + ?Sized>(
+        &self,
+        nsid: &str,
+        params: &P,
+        body: Vec<u8>,
+        content_type: &str,
+    ) -> Result<Vec<u8>, Error> {
+        let resp = self
+            .procedure_raw_response(nsid, params, body, content_type)
+            .await?;
+        Self::read_body(resp, MAX_RAW_RESPONSE_BODY).await
+    }
+
     /// Execute an XRPC procedure with query parameters and a raw binary body (POST).
     pub async fn procedure_raw_with_params<P: Serialize + ?Sized>(
         &self,
@@ -514,6 +540,19 @@ impl Client {
         body: Vec<u8>,
         content_type: &str,
     ) -> Result<serde_json::Value, Error> {
+        let resp = self
+            .procedure_raw_response(nsid, params, body, content_type)
+            .await?;
+        Self::read_json(resp).await
+    }
+
+    async fn procedure_raw_response<P: Serialize + ?Sized>(
+        &self,
+        nsid: &str,
+        params: &P,
+        body: Vec<u8>,
+        content_type: &str,
+    ) -> Result<reqwest::Response, Error> {
         let query_pairs = crate::outbound::query_pairs(params)?;
         let url = self.xrpc_url(nsid);
         let bearer = self.bearer().await;
@@ -555,7 +594,7 @@ impl Client {
             let status = resp.status();
 
             if status.is_success() {
-                return Self::read_json(resp).await;
+                return Ok(resp);
             }
 
             let status_u16 = status.as_u16();

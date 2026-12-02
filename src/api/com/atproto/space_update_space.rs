@@ -5,7 +5,7 @@
 pub struct SpaceUpdateSpaceInput {
     /// PDSes must support all of the listed policies. Other space hosts may support only some of them, and any host may support policies beyond those listed.
     pub policy: SpaceUpdateSpaceInputPolicyUnion,
-    pub space: String,
+    pub space: crate::syntax::SpaceRef,
     /// Extra fields not defined in the schema.
     #[serde(flatten)]
     pub extra: std::collections::HashMap<String, serde_json::Value>,

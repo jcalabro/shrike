@@ -336,6 +336,7 @@ pub fn resolve_field_type(
             Some("did") => "crate::syntax::Did".to_string(),
             Some("handle") => "crate::syntax::Handle".to_string(),
             Some("at-uri") => "crate::syntax::AtUri".to_string(),
+            Some("space-ref") => "crate::syntax::SpaceRef".to_string(),
             Some("nsid") => "crate::syntax::Nsid".to_string(),
             Some("tid") => "crate::syntax::Tid".to_string(),
             Some("language") => "crate::syntax::Language".to_string(),
