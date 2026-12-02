@@ -87,6 +87,9 @@ async fn get(args: GetArgs) -> Result<()> {
     let client = make_authed_client_from_session()?;
 
     let uri = AtUri::try_from(args.at_uri.as_str()).context("invalid AT-URI")?;
+    if uri.is_space() {
+        anyhow::bail!("space URIs are not supported by `record get`");
+    }
 
     let authority = uri.authority();
     let collection = uri

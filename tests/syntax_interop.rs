@@ -15,6 +15,7 @@ struct Vectors {
     atproto: String,
     language: Verdicts,
     aturi: Verdicts,
+    spaceref: Verdicts,
 }
 
 #[derive(Deserialize)]
@@ -65,26 +66,59 @@ fn language_matches_reference() {
     });
 }
 
+/// Returns true if any DID segment in an `at://` or `at:space/` URI contains `%`.
+fn has_percent_in_did(uri: &str) -> bool {
+    if let Some(rest) = uri.strip_prefix("at:space/") {
+        let body = rest.split(['?', '#']).next().unwrap_or("");
+        let mut segs = body.split('/');
+        let space_did = segs.next().unwrap_or("");
+        let author_did = segs.nth(2).unwrap_or("");
+        space_did.contains('%') || author_did.contains('%')
+    } else if let Some(rest) = uri.strip_prefix("at://") {
+        let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+        auth.contains('%')
+    } else {
+        false
+    }
+}
+
 #[test]
 fn aturi_matches_reference() {
     let mut v = vectors();
     // Deliberate divergence: shrike rejects '%' in DIDs, which the reference
-    // allows, so an authority holding one makes the URI invalid here.
-    let authority = |uri: &str| {
-        let rest = uri.strip_prefix("at://").unwrap_or("");
-        rest.split(['/', '?', '#']).next().unwrap_or("").to_owned()
-    };
+    // allows, so a DID authority/spaceDid/authorDid holding one makes the URI invalid here.
     let (diverging, valid): (Vec<String>, Vec<String>) = v
         .aturi
         .valid
         .into_iter()
-        .partition(|uri| authority(uri).contains('%'));
-    assert!(!diverging.is_empty(), "no '%' authorities in the vectors");
+        .partition(|uri| has_percent_in_did(uri));
+    assert!(!diverging.is_empty(), "no '%' DIDs in the vectors");
     v.aturi.valid = valid;
     v.aturi.invalid.extend(diverging);
 
+    assert!(
+        v.aturi.valid.iter().any(|u| u.starts_with("at:space/")),
+        "expected space URIs in valid vectors"
+    );
+
     check("at-uri", &v.atproto, &v.aturi, |s| {
         AtUri::try_from(s).is_ok()
+    });
+}
+
+#[test]
+fn spaceref_matches_reference() {
+    let mut v = vectors();
+    let (diverging, valid): (Vec<String>, Vec<String>) = v
+        .spaceref
+        .valid
+        .into_iter()
+        .partition(|uri| has_percent_in_did(uri));
+    v.spaceref.valid = valid;
+    v.spaceref.invalid.extend(diverging);
+
+    check("space-ref", &v.atproto, &v.spaceref, |s| {
+        SpaceRef::parse(s).is_ok()
     });
 }
 

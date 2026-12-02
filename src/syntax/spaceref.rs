@@ -177,7 +177,13 @@ impl SpaceRef {
         s.push_str(collection.as_str());
         s.push('/');
         s.push_str(rkey.as_str());
-        AtUri::try_from(s.as_str())
+        Ok(AtUri::from_validated(s))
+    }
+}
+
+impl From<SpaceRef> for AtUri {
+    fn from(sr: SpaceRef) -> Self {
+        AtUri::from_validated(sr.0)
     }
 }
 
@@ -224,7 +230,8 @@ impl Serialize for SpaceRef {
 impl<'de> Deserialize<'de> for SpaceRef {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let s = String::deserialize(deserializer)?;
-        SpaceRef::parse(&s).map_err(serde::de::Error::custom)
+        SpaceRef::validate(&s).map_err(serde::de::Error::custom)?;
+        Ok(Self(s))
     }
 }
 

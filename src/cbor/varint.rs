@@ -64,6 +64,9 @@ pub fn decode_varint_minimal(buf: &[u8]) -> Result<(u64, usize), CborError> {
             value |= (byte as u64) << shift;
             return Ok((value, i + 1));
         }
+        if i == 8 {
+            return Err(CborError::InvalidCbor("varint too long".into()));
+        }
         value |= ((byte & 0x7F) as u64) << shift;
         shift += 7;
     }
@@ -220,5 +223,48 @@ mod tests {
                 "stream should reject {bad:02x?}"
             );
         }
+        // 9 continuation bytes must return the same "varint too long" error on both paths.
+        let nine_cont = [0xffu8; 9];
+        let slice_err = decode_varint_minimal(&nine_cont).unwrap_err().to_string();
+        let stream_err = read_varint_minimal(&mut std::io::Cursor::new(&nine_cont))
+            .unwrap_err()
+            .to_string();
+        assert!(slice_err.contains("too long"), "got: {slice_err}");
+        assert!(stream_err.contains("too long"), "got: {stream_err}");
+    }
+
+    #[test]
+    fn read_varint_minimal_retries_interrupted_and_reads_byte_by_byte() {
+        struct FlakyReader<'a> {
+            data: &'a [u8],
+            pos: usize,
+            interrupted: bool,
+        }
+        impl std::io::Read for FlakyReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.interrupted {
+                    self.interrupted = true;
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "retry",
+                    ));
+                }
+                if self.pos >= self.data.len() || buf.is_empty() {
+                    return Ok(0);
+                }
+                buf[0] = self.data[self.pos];
+                self.pos += 1;
+                Ok(1)
+            }
+        }
+
+        // 9-byte max: 0xff * 8, 0x7f == (1 << 63) - 1
+        let max_bytes = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f];
+        let mut r = FlakyReader {
+            data: &max_bytes,
+            pos: 0,
+            interrupted: false,
+        };
+        assert_eq!(read_varint_minimal(&mut r).unwrap(), (1u64 << 63) - 1);
     }
 }
