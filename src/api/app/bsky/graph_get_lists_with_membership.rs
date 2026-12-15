@@ -17,7 +17,7 @@ pub struct GraphGetListsWithMembershipListWithMembership {
 
 impl GraphGetListsWithMembershipListWithMembership {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(117);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -81,22 +81,38 @@ impl GraphGetListsWithMembershipListWithMembership {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x6c\x69\x73\x74", |decoder| {
+            field_list = Some(crate::api::app::bsky::GraphDefsListView::decode_cbor(
+                decoder,
+            )?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x68\x6c\x69\x73\x74\x49\x74\x65\x6d", |decoder| {
+            field_list_item = Some(crate::api::app::bsky::GraphDefsListItemView::decode_cbor(
+                decoder,
+            )?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "list" => {
+                b"list" => {
                     field_list = Some(crate::api::app::bsky::GraphDefsListView::decode_cbor(
                         decoder,
                     )?);
                 }
-                "listItem" => {
+                b"listItem" => {
                     field_list_item = Some(
                         crate::api::app::bsky::GraphDefsListItemView::decode_cbor(decoder)?,
                     );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -229,11 +245,9 @@ impl<'a> GraphGetListsWithMembershipListWithMembershipCborView<'a> {
                     );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

@@ -2,11 +2,10 @@
 // Full-repo verification returns VerifierError directly to preserve precise
 // policy/recovery context for callers and tests.
 
-use std::collections::HashMap;
-
 use crate::car;
 use crate::cbor::Cid;
-use crate::mst::Tree;
+use crate::cbor::cid::CidMap;
+use crate::mst::DetachedTree;
 use crate::repo::Commit;
 use crate::sync::{CarBlockStore, VerifierError, VerifierOp};
 use crate::syntax::{Did, Tid};
@@ -60,7 +59,7 @@ pub(crate) struct RepoCarLoader<'a> {
     car_bytes: usize,
     block_count: usize,
     block_bytes: usize,
-    blocks: HashMap<Cid, Vec<u8>>,
+    blocks: CidMap<Vec<u8>>,
 }
 
 impl<'a> RepoCarLoader<'a> {
@@ -72,7 +71,7 @@ impl<'a> RepoCarLoader<'a> {
             car_bytes: 0,
             block_count: 0,
             block_bytes: 0,
-            blocks: HashMap::new(),
+            blocks: CidMap::default(),
         }
     }
 
@@ -178,7 +177,7 @@ impl<'a> RepoCarLoader<'a> {
 fn load_repo(
     did: &Did,
     commit_cid: Cid,
-    block_map: HashMap<Cid, Vec<u8>>,
+    block_map: CidMap<Vec<u8>>,
     limits: RepoLoadLimits,
 ) -> Result<LoadedRepo, VerifierError> {
     let store = CarBlockStore::new(block_map);
@@ -224,12 +223,14 @@ fn repo_ops(
     store: &CarBlockStore,
     limits: RepoLoadLimits,
 ) -> Result<Vec<VerifierOp>, VerifierError> {
-    let mut tree = Tree::load(Box::new(store.clone()), data);
-    let entries = tree.entries().map_err(|source| VerifierError::Inversion {
-        did: did.clone(),
-        rev: rev.to_string(),
-        message: format!("MST error: {source}"),
-    })?;
+    let mut tree = DetachedTree::load(data);
+    let entries = tree
+        .entries(store)
+        .map_err(|source| VerifierError::Inversion {
+            did: did.clone(),
+            rev: rev.to_string(),
+            message: format!("MST error: {source}"),
+        })?;
     if entries.len() > limits.max_records {
         return Err(VerifierError::OversizedCommit {
             did: did.clone(),

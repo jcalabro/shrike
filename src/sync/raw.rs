@@ -104,6 +104,273 @@ type Fields<'a> = Vec<(&'a str, crate::cbor::Value<'a>)>;
 /// event body. Unknown fields are ignored, but known fields are type-checked so
 /// malformed byte/link fields do not silently degrade into absent data.
 pub fn parse_raw_sync_frame(data: &[u8]) -> Result<RawSyncEvent, RawSyncError> {
+    if let Some(ev) = try_parse_raw_sync_fast(data) {
+        return Ok(ev);
+    }
+    parse_raw_sync_frame_slow(data)
+}
+
+/// Zero-`Value`-allocation streaming fast path for valid Sync 1.1 frames.
+/// Any malformed/unexpected frame falls back to `parse_raw_sync_frame_slow` so
+/// error diagnostics remain 100% identical.
+fn try_parse_raw_sync_fast(data: &[u8]) -> Option<RawSyncEvent> {
+    use crate::cbor::Decoder;
+    use crate::cbor::decode::ErrKind;
+
+    let mut dec = Decoder::new(data);
+    let hdr_head = dec.read_byte_fast().ok()?;
+    if hdr_head >> 5 != 5 {
+        return None;
+    }
+    let hdr_len = dec
+        .collection_len_fast(hdr_head & 0x1f, ErrKind::MapTooLong)
+        .ok()?;
+    let mut op: Option<i64> = None;
+    let mut type_tag: Option<&str> = None;
+    let mut prev_key: &[u8] = &[];
+    for _ in 0..hdr_len {
+        let k = dec.read_map_key_bytes_fast(&mut prev_key).ok()?;
+        match k {
+            b"op" => op = Some(dec.i64().ok()?),
+            b"t" => type_tag = Some(dec.text().ok()?),
+            _ => {
+                crate::cbor::decode::utf8_fast(k).ok()?;
+                dec.skip_value().ok()?;
+            }
+        }
+    }
+    if op != Some(1) {
+        return None;
+    }
+    let type_tag = type_tag?;
+
+    let body_head = dec.read_byte_fast().ok()?;
+    if body_head >> 5 != 5 {
+        return None;
+    }
+    let body_len = dec
+        .collection_len_fast(body_head & 0x1f, ErrKind::MapTooLong)
+        .ok()?;
+    let mut prev_body_key: &[u8] = &[];
+
+    let event = match type_tag {
+        "#commit" => {
+            let mut repo: Option<Did> = None;
+            let mut rev: Option<Tid> = None;
+            let mut seq: Option<i64> = None;
+            let mut time: Option<String> = None;
+            let mut since: Option<Tid> = None;
+            let mut commit: Option<Cid> = None;
+            let mut blocks: Option<Vec<u8>> = None;
+            let mut ops: Vec<RawRepoOp> = Vec::new();
+            let mut blobs: Vec<Cid> = Vec::new();
+            let mut prev_data: Option<Cid> = None;
+            let mut too_big: Option<bool> = None;
+            let mut rebase: Option<bool> = None;
+
+            for _ in 0..body_len {
+                let k = dec.read_map_key_bytes_fast(&mut prev_body_key).ok()?;
+                match k {
+                    b"ops" => {
+                        let arr = dec.array_len().ok()?;
+                        ops = Vec::with_capacity(arr.len.min(arr.decoder.remaining() / 4));
+                        for _ in 0..arr.len {
+                            let op_head = arr.decoder.read_byte_fast().ok()?;
+                            if op_head >> 5 != 5 {
+                                return None;
+                            }
+                            let op_len = arr
+                                .decoder
+                                .collection_len_fast(op_head & 0x1f, ErrKind::MapTooLong)
+                                .ok()?;
+                            let mut action: Option<String> = None;
+                            let mut path: Option<String> = None;
+                            let mut cid: Option<Cid> = None;
+                            let mut prev: Option<Cid> = None;
+                            let mut pk: &[u8] = &[];
+                            for _ in 0..op_len {
+                                let ok = arr.decoder.read_map_key_bytes_fast(&mut pk).ok()?;
+                                match ok {
+                                    b"cid" => {
+                                        if !arr.decoder.consume_null() {
+                                            cid = Some(arr.decoder.cid().ok()?);
+                                        }
+                                    }
+                                    b"path" => path = Some(arr.decoder.text().ok()?.to_owned()),
+                                    b"prev" => {
+                                        if !arr.decoder.consume_null() {
+                                            prev = Some(arr.decoder.cid().ok()?);
+                                        }
+                                    }
+                                    b"action" => action = Some(arr.decoder.text().ok()?.to_owned()),
+                                    _ => {
+                                        crate::cbor::decode::utf8_fast(ok).ok()?;
+                                        arr.decoder.skip_value().ok()?;
+                                    }
+                                }
+                            }
+                            ops.push(RawRepoOp {
+                                action: action?,
+                                path: path?,
+                                cid,
+                                prev,
+                            });
+                        }
+                    }
+                    b"rev" => rev = Some(Tid::try_from(dec.text().ok()?).ok()?),
+                    b"seq" => seq = Some(dec.i64().ok()?),
+                    b"repo" => repo = Some(Did::try_from(dec.text().ok()?).ok()?),
+                    b"time" => time = Some(dec.text().ok()?.to_owned()),
+                    b"blobs" => {
+                        let arr = dec.array_len().ok()?;
+                        blobs = Vec::with_capacity(arr.len.min(arr.decoder.remaining() / 36));
+                        for _ in 0..arr.len {
+                            blobs.push(arr.decoder.cid().ok()?);
+                        }
+                    }
+                    b"since" => {
+                        if !dec.consume_null() {
+                            since = Some(Tid::try_from(dec.text().ok()?).ok()?);
+                        }
+                    }
+                    b"blocks" => blocks = Some(dec.bytes().ok()?.to_vec()),
+                    b"commit" => commit = Some(dec.cid().ok()?),
+                    b"rebase" => rebase = Some(dec.bool().ok()?),
+                    b"tooBig" => too_big = Some(dec.bool().ok()?),
+                    b"prevData" => {
+                        if !dec.consume_null() {
+                            prev_data = Some(dec.cid().ok()?);
+                        }
+                    }
+                    _ => {
+                        crate::cbor::decode::utf8_fast(k).ok()?;
+                        dec.skip_value().ok()?;
+                    }
+                }
+            }
+            RawSyncEvent::Commit(RawCommit {
+                repo: repo?,
+                rev: rev?,
+                seq: seq?,
+                time: time?,
+                since,
+                commit: commit?,
+                blocks: blocks?,
+                ops,
+                blobs,
+                prev_data,
+                too_big: too_big?,
+                rebase: rebase?,
+            })
+        }
+        "#sync" => {
+            let mut did: Option<Did> = None;
+            let mut rev: Option<String> = None;
+            let mut seq: Option<i64> = None;
+            let mut time: Option<String> = None;
+            let mut blocks: Option<Vec<u8>> = None;
+            for _ in 0..body_len {
+                let k = dec.read_map_key_bytes_fast(&mut prev_body_key).ok()?;
+                match k {
+                    b"did" => did = Some(Did::try_from(dec.text().ok()?).ok()?),
+                    b"rev" => rev = Some(dec.text().ok()?.to_owned()),
+                    b"seq" => seq = Some(dec.i64().ok()?),
+                    b"time" => time = Some(dec.text().ok()?.to_owned()),
+                    b"blocks" => blocks = Some(dec.bytes().ok()?.to_vec()),
+                    _ => {
+                        crate::cbor::decode::utf8_fast(k).ok()?;
+                        dec.skip_value().ok()?;
+                    }
+                }
+            }
+            RawSyncEvent::Sync(RawSync {
+                did: did?,
+                rev: rev?,
+                seq: seq?,
+                time: time?,
+                blocks: blocks?,
+            })
+        }
+        "#account" => {
+            let mut did: Option<Did> = None;
+            let mut seq: Option<i64> = None;
+            let mut time: Option<String> = None;
+            let mut active: Option<bool> = None;
+            let mut status: Option<String> = None;
+            for _ in 0..body_len {
+                let k = dec.read_map_key_bytes_fast(&mut prev_body_key).ok()?;
+                match k {
+                    b"did" => did = Some(Did::try_from(dec.text().ok()?).ok()?),
+                    b"seq" => seq = Some(dec.i64().ok()?),
+                    b"time" => time = Some(dec.text().ok()?.to_owned()),
+                    b"active" => active = Some(dec.bool().ok()?),
+                    b"status" => {
+                        if !dec.consume_null() {
+                            status = Some(dec.text().ok()?.to_owned());
+                        }
+                    }
+                    _ => {
+                        crate::cbor::decode::utf8_fast(k).ok()?;
+                        dec.skip_value().ok()?;
+                    }
+                }
+            }
+            RawSyncEvent::Account(RawAccount {
+                did: did?,
+                seq: seq?,
+                time: time?,
+                active: active?,
+                status,
+            })
+        }
+        "#identity" => {
+            let mut did: Option<Did> = None;
+            let mut seq: Option<i64> = None;
+            let mut time: Option<String> = None;
+            let mut handle: Option<Handle> = None;
+            for _ in 0..body_len {
+                let k = dec.read_map_key_bytes_fast(&mut prev_body_key).ok()?;
+                match k {
+                    b"did" => did = Some(Did::try_from(dec.text().ok()?).ok()?),
+                    b"seq" => seq = Some(dec.i64().ok()?),
+                    b"time" => time = Some(dec.text().ok()?.to_owned()),
+                    b"handle" => {
+                        if !dec.consume_null() {
+                            handle = Some(Handle::try_from(dec.text().ok()?).ok()?);
+                        }
+                    }
+                    _ => {
+                        crate::cbor::decode::utf8_fast(k).ok()?;
+                        dec.skip_value().ok()?;
+                    }
+                }
+            }
+            RawSyncEvent::Identity(RawIdentity {
+                did: did?,
+                seq: seq?,
+                time: time?,
+                handle,
+            })
+        }
+        "#info" => {
+            for _ in 0..body_len {
+                let k = dec.read_map_key_bytes_fast(&mut prev_body_key).ok()?;
+                crate::cbor::decode::utf8_fast(k).ok()?;
+                dec.skip_value().ok()?;
+            }
+            RawSyncEvent::Info
+        }
+        _ => return None,
+    };
+
+    if !dec.is_empty() {
+        return None;
+    }
+    Some(event)
+}
+
+#[cold]
+fn parse_raw_sync_frame_slow(data: &[u8]) -> Result<RawSyncEvent, RawSyncError> {
     use crate::cbor::Decoder;
 
     let mut dec = Decoder::new(data);

@@ -94,7 +94,7 @@ impl<'de> serde::Deserialize<'de> for ActorLinkLabelsUnion {
 
 impl ActorLinkLabelsUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -125,47 +125,31 @@ impl ActorLinkLabelsUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "com.atproto.label.defs#selfLabels" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::com::atproto::LabelDefsSelfLabels::decode_cbor(&mut dec)?;
+                let inner = crate::api::com::atproto::LabelDefsSelfLabels::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ActorLinkLabelsUnion::LabelDefsSelfLabels(Box::new(inner)))
             }
-            _ => Ok(ActorLinkLabelsUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ActorLinkLabelsUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl ActorLink {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(150);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -279,59 +263,64 @@ impl ActorLink {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x75\x72\x6c", |decoder| {
+            field_url = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x64\x69\x63\x6f\x6e", |decoder| {
+            field_icon = Some(crate::api::Blob::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x24\x74\x79\x70\x65", |decoder| {
+            field_type = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x74\x69\x74\x6c\x65", |decoder| {
+            field_title = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
+            field_labels = Some(ActorLinkLabelsUnion::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x63\x72\x65\x61\x74\x65\x64\x41\x74", |decoder| {
+            field_created_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "url" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_url = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"url" => {
+                    field_url = Some(decoder.text()?.to_owned());
                 }
-                "icon" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_icon = Some(crate::api::Blob::decode_cbor(&mut dec)?);
+                b"icon" => {
+                    field_icon = Some(crate::api::Blob::decode_cbor(decoder)?);
                 }
-                "$type" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_type = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"$type" => {
+                    field_type = Some(decoder.text()?.to_owned());
                 }
-                "title" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_title = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"title" => {
+                    field_title = Some(decoder.text()?.to_owned());
                 }
-                "labels" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_labels = Some(ActorLinkLabelsUnion::decode_cbor(&mut dec)?);
+                b"labels" => {
+                    field_labels = Some(ActorLinkLabelsUnion::decode_cbor(decoder)?);
                 }
-                "createdAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_created_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"createdAt" => {
+                    field_created_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -499,10 +488,7 @@ impl<'a> ActorLinkCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x64\x69\x63\x6f\x6e", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_icon = Some(crate::api::Blob::decode_cbor(&mut dec)?);
+            field_icon = Some(crate::api::Blob::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(b"\x65\x24\x74\x79\x70\x65", |decoder| {
@@ -514,10 +500,7 @@ impl<'a> ActorLinkCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_labels = Some(ActorLinkLabelsUnion::decode_cbor(&mut dec)?);
+            field_labels = Some(ActorLinkLabelsUnion::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(b"\x69\x63\x72\x65\x61\x74\x65\x64\x41\x74", |decoder| {
@@ -533,10 +516,7 @@ impl<'a> ActorLinkCborView<'a> {
                     field_url = Some(decoder.text()?);
                 }
                 b"icon" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_icon = Some(crate::api::Blob::decode_cbor(&mut dec)?);
+                    field_icon = Some(crate::api::Blob::decode_cbor(decoder)?);
                 }
                 b"$type" => {
                     field_type = Some(decoder.text()?);
@@ -545,10 +525,7 @@ impl<'a> ActorLinkCborView<'a> {
                     field_title = Some(decoder.text()?);
                 }
                 b"labels" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_labels = Some(ActorLinkLabelsUnion::decode_cbor(&mut dec)?);
+                    field_labels = Some(ActorLinkLabelsUnion::decode_cbor(decoder)?);
                 }
                 b"createdAt" => {
                     field_created_at = Some(
@@ -557,11 +534,9 @@ impl<'a> ActorLinkCborView<'a> {
                     );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

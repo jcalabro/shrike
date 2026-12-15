@@ -22,7 +22,7 @@ pub struct UnspeccedGetAtmosphereTimelineActivityActorGroup {
 
 impl UnspeccedGetAtmosphereTimelineActivityActorGroup {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(258);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -115,76 +115,96 @@ impl UnspeccedGetAtmosphereTimelineActivityActorGroup {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x62\x69\x64", |decoder| {
+            field_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x64\x69\x74\x65\x6d", |decoder| {
+            field_item = Some(UnspeccedGetAtmosphereTimelineActivityItem::decode_cbor(
+                decoder,
+            )?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x64\x75\x72\x69\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_uris.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_uris.push(
+                    crate::syntax::AtUri::try_from(arr.decoder.text()?)
+                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                );
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x61\x63\x74\x6f\x72", |decoder| {
+            field_actor = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x69\x6e\x64\x65\x78\x65\x64\x41\x74", |decoder| {
+            field_indexed_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x63\x6f\x6c\x6c\x65\x63\x74\x69\x6f\x6e", |decoder| {
+            field_collection = Some(
+                crate::syntax::Nsid::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "id" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"id" => {
+                    field_id = Some(decoder.text()?.to_owned());
                 }
-                "item" => {
+                b"item" => {
                     field_item = Some(UnspeccedGetAtmosphereTimelineActivityItem::decode_cbor(
                         decoder,
                     )?);
                 }
-                "uris" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_uris.push(crate::syntax::AtUri::try_from(s).map_err(
-                                    |e| crate::cbor::CborError::InvalidCbor(e.to_string()),
-                                )?);
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor(
-                                    "expected text in array".into(),
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "actor" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_actor = Some(
-                            crate::syntax::Did::try_from(s)
+                b"uris" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_uris.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_uris.push(
+                            crate::syntax::AtUri::try_from(arr.decoder.text()?)
                                 .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
                         );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
-                "indexedAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_indexed_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"actor" => {
+                    field_actor = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "collection" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_collection = Some(
-                            crate::syntax::Nsid::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"indexedAt" => {
+                    field_indexed_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                }
+                b"collection" => {
+                    field_collection = Some(
+                        crate::syntax::Nsid::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -389,35 +409,22 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivityActorGroupCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x64\x75\x72\x69\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    if let crate::cbor::Value::Text(s) = item {
-                        field_uris.push(
-                            crate::syntax::AtUri::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected text in array".into(),
-                        ));
-                    }
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_uris.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_uris.push(
+                    crate::syntax::AtUri::try_from(arr.decoder.text()?)
+                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                );
             }
             Ok(())
         })?;
         entries.try_field(b"\x65\x61\x63\x74\x6f\x72", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_actor = Some(
-                    crate::syntax::Did::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_actor = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         entries.try_field(b"\x69\x69\x6e\x64\x65\x78\x65\x64\x41\x74", |decoder| {
@@ -428,15 +435,10 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivityActorGroupCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x6a\x63\x6f\x6c\x6c\x65\x63\x74\x69\x6f\x6e", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_collection = Some(
-                    crate::syntax::Nsid::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_collection = Some(
+                crate::syntax::Nsid::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
@@ -450,33 +452,21 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivityActorGroupCborView<'a> {
                     );
                 }
                 b"uris" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_uris.push(crate::syntax::AtUri::try_from(s).map_err(
-                                    |e| crate::cbor::CborError::InvalidCbor(e.to_string()),
-                                )?);
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor(
-                                    "expected text in array".into(),
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_uris.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_uris.push(
+                            crate::syntax::AtUri::try_from(arr.decoder.text()?)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
                     }
                 }
                 b"actor" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_actor = Some(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_actor = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 b"indexedAt" => {
                     field_indexed_at = Some(
@@ -485,22 +475,15 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivityActorGroupCborView<'a> {
                     );
                 }
                 b"collection" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_collection = Some(
-                            crate::syntax::Nsid::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_collection = Some(
+                        crate::syntax::Nsid::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -548,7 +531,7 @@ pub struct UnspeccedGetAtmosphereTimelineActivityGroupItem {
 
 impl UnspeccedGetAtmosphereTimelineActivityGroupItem {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(132);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -603,28 +586,40 @@ impl UnspeccedGetAtmosphereTimelineActivityGroupItem {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x66\x72\x65\x63\x6f\x72\x64", |decoder| {
+            field_record = Some(UnspeccedGetAtmosphereTimelineActivityRecord::decode_cbor(
+                decoder,
+            )?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x63\x6f\x6c\x6c\x65\x63\x74\x69\x6f\x6e", |decoder| {
+            field_collection = Some(
+                crate::syntax::Nsid::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "record" => {
+                b"record" => {
                     field_record = Some(UnspeccedGetAtmosphereTimelineActivityRecord::decode_cbor(
                         decoder,
                     )?);
                 }
-                "collection" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_collection = Some(
-                            crate::syntax::Nsid::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"collection" => {
+                    field_collection = Some(
+                        crate::syntax::Nsid::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -745,15 +740,10 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivityGroupItemCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x6a\x63\x6f\x6c\x6c\x65\x63\x74\x69\x6f\x6e", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_collection = Some(
-                    crate::syntax::Nsid::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_collection = Some(
+                crate::syntax::Nsid::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
@@ -764,22 +754,15 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivityGroupItemCborView<'a> {
                     );
                 }
                 b"collection" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_collection = Some(
-                            crate::syntax::Nsid::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_collection = Some(
+                        crate::syntax::Nsid::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -949,7 +932,7 @@ impl<'de> serde::Deserialize<'de> for UnspeccedGetAtmosphereTimelineActivityItem
 
 impl UnspeccedGetAtmosphereTimelineActivityItemViewUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -982,31 +965,12 @@ impl UnspeccedGetAtmosphereTimelineActivityItemViewUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "app.bsky.embed.external#viewArticle" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::app::bsky::EmbedExternalViewArticle::decode_cbor(&mut dec)?;
+                let inner = crate::api::app::bsky::EmbedExternalViewArticle::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     UnspeccedGetAtmosphereTimelineActivityItemViewUnion::EmbedExternalViewArticle(
                         Box::new(inner),
@@ -1014,16 +978,16 @@ impl UnspeccedGetAtmosphereTimelineActivityItemViewUnion {
                 )
             }
             "app.bsky.embed.external#viewArticlePublication" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner =
                     crate::api::app::bsky::EmbedExternalViewArticlePublication::decode_cbor(
-                        &mut dec,
+                        probe.into_decoder(),
                     )?;
                 Ok(UnspeccedGetAtmosphereTimelineActivityItemViewUnion::EmbedExternalViewArticlePublication(Box::new(inner)))
             }
             "app.bsky.embed.external#viewGallery" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::app::bsky::EmbedExternalViewGallery::decode_cbor(&mut dec)?;
+                let inner = crate::api::app::bsky::EmbedExternalViewGallery::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     UnspeccedGetAtmosphereTimelineActivityItemViewUnion::EmbedExternalViewGallery(
                         Box::new(inner),
@@ -1031,36 +995,39 @@ impl UnspeccedGetAtmosphereTimelineActivityItemViewUnion {
                 )
             }
             "app.bsky.embed.external#viewLivestream" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::app::bsky::EmbedExternalViewLivestream::decode_cbor(&mut dec)?;
+                let inner = crate::api::app::bsky::EmbedExternalViewLivestream::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(UnspeccedGetAtmosphereTimelineActivityItemViewUnion::EmbedExternalViewLivestream(Box::new(inner)))
             }
             "app.bsky.feed.defs#postView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::app::bsky::FeedDefsPostView::decode_cbor(&mut dec)?;
+                let inner =
+                    crate::api::app::bsky::FeedDefsPostView::decode_cbor(probe.into_decoder())?;
                 Ok(
                     UnspeccedGetAtmosphereTimelineActivityItemViewUnion::FeedDefsPostView(
                         Box::new(inner),
                     ),
                 )
             }
-            _ => Ok(
-                UnspeccedGetAtmosphereTimelineActivityItemViewUnion::Unknown(
-                    crate::api::UnknownUnionVariant {
-                        r#type: type_str.to_string(),
-                        json: None,
-                        cbor: Some(raw.to_vec()),
-                    },
-                ),
-            ),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(
+                    UnspeccedGetAtmosphereTimelineActivityItemViewUnion::Unknown(
+                        crate::api::UnknownUnionVariant {
+                            r#type: type_str.to_string(),
+                            json: None,
+                            cbor: Some(raw.to_vec()),
+                        },
+                    ),
+                )
+            }
         }
     }
 }
 
 impl UnspeccedGetAtmosphereTimelineActivityItem {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(240);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1196,52 +1163,126 @@ impl UnspeccedGetAtmosphereTimelineActivityItem {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x76\x69\x65\x77", |decoder| {
+            field_view =
+                Some(UnspeccedGetAtmosphereTimelineActivityItemViewUnion::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x72\x65\x63\x6f\x72\x64", |decoder| {
+            field_record = Some(UnspeccedGetAtmosphereTimelineActivityRecord::decode_cbor(
+                decoder,
+            )?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x63\x6f\x6c\x6c\x65\x63\x74\x69\x6f\x6e", |decoder| {
+            field_collection = Some(
+                crate::syntax::Nsid::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x62\x73\x6b\x79\x50\x6f\x73\x74\x52\x65\x66",
+            |decoder| {
+                field_bsky_post_ref = Some(crate::api::com::atproto::RepoStrongRef::decode_cbor(
+                    decoder,
+                )?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6b\x76\x69\x65\x77\x65\x72\x53\x74\x61\x74\x65",
+            |decoder| {
+                field_viewer_state = Some(UnspeccedGetAtmosphereTimelineViewerState::decode_cbor(
+                    decoder,
+                )?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6c\x76\x69\x65\x77\x42\x73\x6b\x79\x50\x6f\x73\x74",
+            |decoder| {
+                field_view_bsky_post = Some(crate::api::app::bsky::FeedDefsPostView::decode_cbor(
+                    decoder,
+                )?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x41\x63\x74\x69\x76\x69\x74\x79",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_activity.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_activity.push(
+                        UnspeccedGetAtmosphereTimelineActivityRelatedGroup::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "view" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_view = Some(UnspeccedGetAtmosphereTimelineActivityItemViewUnion::decode_cbor(&mut dec)?);
+                b"view" => {
+                    field_view = Some(
+                        UnspeccedGetAtmosphereTimelineActivityItemViewUnion::decode_cbor(decoder)?,
+                    );
                 }
-                "record" => {
-                    field_record = Some(UnspeccedGetAtmosphereTimelineActivityRecord::decode_cbor(decoder)?);
+                b"record" => {
+                    field_record = Some(UnspeccedGetAtmosphereTimelineActivityRecord::decode_cbor(
+                        decoder,
+                    )?);
                 }
-                "collection" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_collection = Some(crate::syntax::Nsid::try_from(s).map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"collection" => {
+                    field_collection = Some(
+                        crate::syntax::Nsid::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "bskyPostRef" => {
-                    field_bsky_post_ref = Some(crate::api::com::atproto::RepoStrongRef::decode_cbor(decoder)?);
+                b"bskyPostRef" => {
+                    field_bsky_post_ref = Some(
+                        crate::api::com::atproto::RepoStrongRef::decode_cbor(decoder)?,
+                    );
                 }
-                "viewerState" => {
-                    field_viewer_state = Some(UnspeccedGetAtmosphereTimelineViewerState::decode_cbor(decoder)?);
+                b"viewerState" => {
+                    field_viewer_state = Some(
+                        UnspeccedGetAtmosphereTimelineViewerState::decode_cbor(decoder)?,
+                    );
                 }
-                "viewBskyPost" => {
-                    field_view_bsky_post = Some(crate::api::app::bsky::FeedDefsPostView::decode_cbor(decoder)?);
+                b"viewBskyPost" => {
+                    field_view_bsky_post = Some(
+                        crate::api::app::bsky::FeedDefsPostView::decode_cbor(decoder)?,
+                    );
                 }
-                "relatedActivity" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_activity.push(UnspeccedGetAtmosphereTimelineActivityRelatedGroup::from_cbor_value(item)?);
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"relatedActivity" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_activity.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_activity.push(
+                            UnspeccedGetAtmosphereTimelineActivityRelatedGroup::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
-        }) { result?; }
+        }) {
+            result?;
+        }
 
         Ok(UnspeccedGetAtmosphereTimelineActivityItem {
             view: field_view,
@@ -1429,11 +1470,8 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivityItemCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x64\x76\x69\x65\x77", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
             field_view =
-                Some(UnspeccedGetAtmosphereTimelineActivityItemViewUnion::decode_cbor(&mut dec)?);
+                Some(UnspeccedGetAtmosphereTimelineActivityItemViewUnion::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x72\x65\x63\x6f\x72\x64", |decoder| {
@@ -1442,15 +1480,10 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivityItemCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x6a\x63\x6f\x6c\x6c\x65\x63\x74\x69\x6f\x6e", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_collection = Some(
-                    crate::syntax::Nsid::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_collection = Some(
+                crate::syntax::Nsid::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         entries.try_field(
@@ -1480,17 +1513,15 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivityItemCborView<'a> {
         entries.try_field(
             b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x41\x63\x74\x69\x76\x69\x74\x79",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_related_activity.push(
-                            UnspeccedGetAtmosphereTimelineActivityRelatedGroup::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_activity.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_activity.push(
+                        UnspeccedGetAtmosphereTimelineActivityRelatedGroup::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
                 }
                 Ok(())
             },
@@ -1498,50 +1529,59 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivityItemCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"view" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_view = Some(UnspeccedGetAtmosphereTimelineActivityItemViewUnion::decode_cbor(&mut dec)?);
+                    field_view = Some(
+                        UnspeccedGetAtmosphereTimelineActivityItemViewUnion::decode_cbor(decoder)?,
+                    );
                 }
                 b"record" => {
-                    field_record = Some(UnspeccedGetAtmosphereTimelineActivityRecordCborView::decode_cbor(decoder)?);
+                    field_record = Some(
+                        UnspeccedGetAtmosphereTimelineActivityRecordCborView::decode_cbor(decoder)?,
+                    );
                 }
                 b"collection" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_collection = Some(crate::syntax::Nsid::try_from(s).map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_collection = Some(
+                        crate::syntax::Nsid::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 b"bskyPostRef" => {
-                    field_bsky_post_ref = Some(crate::api::com::atproto::RepoStrongRefCborView::decode_cbor(decoder)?);
+                    field_bsky_post_ref = Some(
+                        crate::api::com::atproto::RepoStrongRefCborView::decode_cbor(decoder)?,
+                    );
                 }
                 b"viewerState" => {
-                    field_viewer_state = Some(UnspeccedGetAtmosphereTimelineViewerStateCborView::decode_cbor(decoder)?);
+                    field_viewer_state = Some(
+                        UnspeccedGetAtmosphereTimelineViewerStateCborView::decode_cbor(decoder)?,
+                    );
                 }
                 b"viewBskyPost" => {
-                    field_view_bsky_post = Some(crate::api::app::bsky::FeedDefsPostViewCborView::decode_cbor(decoder)?);
+                    field_view_bsky_post = Some(
+                        crate::api::app::bsky::FeedDefsPostViewCborView::decode_cbor(decoder)?,
+                    );
                 }
                 b"relatedActivity" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_activity.push(UnspeccedGetAtmosphereTimelineActivityRelatedGroup::from_cbor_value(item)?);
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_activity.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_activity.push(
+                            UnspeccedGetAtmosphereTimelineActivityRelatedGroup::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into()))?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
             Ok(())
-        }) { result?; }
+        }) {
+            result?;
+        }
         drop(entries);
         Ok(Self {
             view: field_view,
@@ -1580,7 +1620,7 @@ pub struct UnspeccedGetAtmosphereTimelineActivityRecord {
 
 impl UnspeccedGetAtmosphereTimelineActivityRecord {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(122);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1643,42 +1683,49 @@ impl UnspeccedGetAtmosphereTimelineActivityRecord {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x63\x69\x64", |decoder| {
+            field_cid = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x63\x75\x72\x69", |decoder| {
+            field_uri = Some(
+                crate::syntax::AtUri::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x69\x6e\x64\x65\x78\x65\x64\x41\x74", |decoder| {
+            field_indexed_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "cid" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_cid = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"cid" => {
+                    field_cid = Some(decoder.text()?.to_owned());
                 }
-                "uri" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_uri = Some(
-                            crate::syntax::AtUri::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"uri" => {
+                    field_uri = Some(
+                        crate::syntax::AtUri::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "indexedAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_indexed_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"indexedAt" => {
+                    field_indexed_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1851,11 +1898,9 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivityRecordCborView<'a> {
                     );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -1901,7 +1946,7 @@ pub struct UnspeccedGetAtmosphereTimelineActivityRelatedGroup {
 
 impl UnspeccedGetAtmosphereTimelineActivityRelatedGroup {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(111);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1979,51 +2024,75 @@ impl UnspeccedGetAtmosphereTimelineActivityRelatedGroup {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x66\x61\x63\x74\x6f\x72\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_actors.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_actors.push(
+                    crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                );
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x61\x63\x74\x69\x76\x69\x74\x69\x65\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_activities.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_activities.push(
+                    UnspeccedGetAtmosphereTimelineActivityGroupItem::decode_cbor(arr.decoder)?,
+                );
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x63\x6f\x6c\x6c\x65\x63\x74\x69\x6f\x6e", |decoder| {
+            field_collection = Some(
+                crate::syntax::Nsid::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "actors" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_actors.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "activities" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_activities.push(
-                                UnspeccedGetAtmosphereTimelineActivityGroupItem::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "collection" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_collection = Some(
-                            crate::syntax::Nsid::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                b"actors" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_actors.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_actors.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
                         );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
+                }
+                b"activities" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_activities.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_activities.push(
+                            UnspeccedGetAtmosphereTimelineActivityGroupItem::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
+                    }
+                }
+                b"collection" => {
+                    field_collection = Some(
+                        crate::syntax::Nsid::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -2162,90 +2231,70 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivityRelatedGroupCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x66\x61\x63\x74\x6f\x72\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_actors.push(
-                        crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(item)?,
-                    );
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_actors.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_actors.push(
+                    crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                );
             }
             Ok(())
         })?;
         entries.try_field(b"\x6a\x61\x63\x74\x69\x76\x69\x74\x69\x65\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_activities.push(
-                        UnspeccedGetAtmosphereTimelineActivityGroupItem::from_cbor_value(item)?,
-                    );
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_activities.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_activities.push(
+                    UnspeccedGetAtmosphereTimelineActivityGroupItem::decode_cbor(arr.decoder)?,
+                );
             }
             Ok(())
         })?;
         entries.try_field(b"\x6a\x63\x6f\x6c\x6c\x65\x63\x74\x69\x6f\x6e", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_collection = Some(
-                    crate::syntax::Nsid::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_collection = Some(
+                crate::syntax::Nsid::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"actors" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_actors.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_actors.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_actors.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 b"activities" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_activities.push(
-                                UnspeccedGetAtmosphereTimelineActivityGroupItem::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_activities.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_activities.push(
+                            UnspeccedGetAtmosphereTimelineActivityGroupItem::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 b"collection" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_collection = Some(
-                            crate::syntax::Nsid::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_collection = Some(
+                        crate::syntax::Nsid::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -2371,7 +2420,7 @@ impl<'de> serde::Deserialize<'de> for UnspeccedGetAtmosphereTimelineActivitySubj
 
 impl UnspeccedGetAtmosphereTimelineActivitySubjectViewUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -2402,62 +2451,46 @@ impl UnspeccedGetAtmosphereTimelineActivitySubjectViewUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "app.bsky.embed.external#viewArticle" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::app::bsky::EmbedExternalViewArticle::decode_cbor(&mut dec)?;
+                let inner = crate::api::app::bsky::EmbedExternalViewArticle::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(UnspeccedGetAtmosphereTimelineActivitySubjectViewUnion::EmbedExternalViewArticle(Box::new(inner)))
             }
             "app.bsky.embed.external#viewArticlePublication" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner =
                     crate::api::app::bsky::EmbedExternalViewArticlePublication::decode_cbor(
-                        &mut dec,
+                        probe.into_decoder(),
                     )?;
                 Ok(UnspeccedGetAtmosphereTimelineActivitySubjectViewUnion::EmbedExternalViewArticlePublication(Box::new(inner)))
             }
             "app.bsky.embed.external#viewGallery" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::app::bsky::EmbedExternalViewGallery::decode_cbor(&mut dec)?;
+                let inner = crate::api::app::bsky::EmbedExternalViewGallery::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(UnspeccedGetAtmosphereTimelineActivitySubjectViewUnion::EmbedExternalViewGallery(Box::new(inner)))
             }
-            _ => Ok(
-                UnspeccedGetAtmosphereTimelineActivitySubjectViewUnion::Unknown(
-                    crate::api::UnknownUnionVariant {
-                        r#type: type_str.to_string(),
-                        json: None,
-                        cbor: Some(raw.to_vec()),
-                    },
-                ),
-            ),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(
+                    UnspeccedGetAtmosphereTimelineActivitySubjectViewUnion::Unknown(
+                        crate::api::UnknownUnionVariant {
+                            r#type: type_str.to_string(),
+                            json: None,
+                            cbor: Some(raw.to_vec()),
+                        },
+                    ),
+                )
+            }
         }
     }
 }
 
 impl UnspeccedGetAtmosphereTimelineActivitySubject {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(231);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -2554,48 +2587,83 @@ impl UnspeccedGetAtmosphereTimelineActivitySubject {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x75\x72\x69", |decoder| {
+            field_uri = Some(
+                crate::syntax::AtUri::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x64\x76\x69\x65\x77", |decoder| {
+            field_view =
+                Some(UnspeccedGetAtmosphereTimelineActivitySubjectViewUnion::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x62\x73\x6b\x79\x50\x6f\x73\x74\x52\x65\x66",
+            |decoder| {
+                field_bsky_post_ref = Some(crate::api::com::atproto::RepoStrongRef::decode_cbor(
+                    decoder,
+                )?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6b\x76\x69\x65\x77\x65\x72\x53\x74\x61\x74\x65",
+            |decoder| {
+                field_viewer_state = Some(UnspeccedGetAtmosphereTimelineViewerState::decode_cbor(
+                    decoder,
+                )?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6c\x76\x69\x65\x77\x42\x73\x6b\x79\x50\x6f\x73\x74",
+            |decoder| {
+                field_view_bsky_post = Some(crate::api::app::bsky::FeedDefsPostView::decode_cbor(
+                    decoder,
+                )?);
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "uri" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_uri = Some(
-                            crate::syntax::AtUri::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"uri" => {
+                    field_uri = Some(
+                        crate::syntax::AtUri::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "view" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
+                b"view" => {
                     field_view = Some(
                         UnspeccedGetAtmosphereTimelineActivitySubjectViewUnion::decode_cbor(
-                            &mut dec,
+                            decoder,
                         )?,
                     );
                 }
-                "bskyPostRef" => {
+                b"bskyPostRef" => {
                     field_bsky_post_ref = Some(
                         crate::api::com::atproto::RepoStrongRef::decode_cbor(decoder)?,
                     );
                 }
-                "viewerState" => {
+                b"viewerState" => {
                     field_viewer_state = Some(
                         UnspeccedGetAtmosphereTimelineViewerState::decode_cbor(decoder)?,
                     );
                 }
-                "viewBskyPost" => {
+                b"viewBskyPost" => {
                     field_view_bsky_post = Some(
                         crate::api::app::bsky::FeedDefsPostView::decode_cbor(decoder)?,
                     );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -2770,12 +2838,8 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivitySubjectCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x64\x76\x69\x65\x77", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_view = Some(
-                UnspeccedGetAtmosphereTimelineActivitySubjectViewUnion::decode_cbor(&mut dec)?,
-            );
+            field_view =
+                Some(UnspeccedGetAtmosphereTimelineActivitySubjectViewUnion::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(
@@ -2811,12 +2875,9 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivitySubjectCborView<'a> {
                     );
                 }
                 b"view" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
                     field_view = Some(
                         UnspeccedGetAtmosphereTimelineActivitySubjectViewUnion::decode_cbor(
-                            &mut dec,
+                            decoder,
                         )?,
                     );
                 }
@@ -2836,11 +2897,9 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivitySubjectCborView<'a> {
                     );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -2891,7 +2950,7 @@ pub struct UnspeccedGetAtmosphereTimelineActivitySubjectGroup {
 
 impl UnspeccedGetAtmosphereTimelineActivitySubjectGroup {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(250);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -2993,75 +3052,106 @@ impl UnspeccedGetAtmosphereTimelineActivitySubjectGroup {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x62\x69\x64", |decoder| {
+            field_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x61\x63\x74\x6f\x72\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_actors.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_actors.push(
+                    crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                );
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x73\x75\x62\x6a\x65\x63\x74", |decoder| {
+            field_subject = Some(UnspeccedGetAtmosphereTimelineActivitySubject::decode_cbor(
+                decoder,
+            )?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x69\x6e\x64\x65\x78\x65\x64\x41\x74", |decoder| {
+            field_indexed_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x61\x63\x74\x69\x76\x69\x74\x69\x65\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_activities.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_activities.push(
+                    UnspeccedGetAtmosphereTimelineActivityGroupItem::decode_cbor(arr.decoder)?,
+                );
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x63\x6f\x6c\x6c\x65\x63\x74\x69\x6f\x6e", |decoder| {
+            field_collection = Some(
+                crate::syntax::Nsid::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "id" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                b"id" => {
+                    field_id = Some(decoder.text()?.to_owned());
+                }
+                b"actors" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_actors.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_actors.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
-                "actors" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_actors.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "subject" => {
+                b"subject" => {
                     field_subject = Some(
                         UnspeccedGetAtmosphereTimelineActivitySubject::decode_cbor(decoder)?,
                     );
                 }
-                "indexedAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_indexed_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                b"indexedAt" => {
+                    field_indexed_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                }
+                b"activities" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_activities.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_activities.push(
+                            UnspeccedGetAtmosphereTimelineActivityGroupItem::decode_cbor(
+                                arr.decoder,
+                            )?,
                         );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
-                "activities" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_activities.push(
-                                UnspeccedGetAtmosphereTimelineActivityGroupItem::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "collection" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_collection = Some(
-                            crate::syntax::Nsid::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"collection" => {
+                    field_collection = Some(
+                        crate::syntax::Nsid::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -3257,15 +3347,13 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivitySubjectGroupCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x66\x61\x63\x74\x6f\x72\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_actors.push(
-                        crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(item)?,
-                    );
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_actors.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_actors.push(
+                    crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                );
             }
             Ok(())
         })?;
@@ -3282,28 +3370,21 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivitySubjectGroupCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x6a\x61\x63\x74\x69\x76\x69\x74\x69\x65\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_activities.push(
-                        UnspeccedGetAtmosphereTimelineActivityGroupItem::from_cbor_value(item)?,
-                    );
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_activities.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_activities.push(
+                    UnspeccedGetAtmosphereTimelineActivityGroupItem::decode_cbor(arr.decoder)?,
+                );
             }
             Ok(())
         })?;
         entries.try_field(b"\x6a\x63\x6f\x6c\x6c\x65\x63\x74\x69\x6f\x6e", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_collection = Some(
-                    crate::syntax::Nsid::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_collection = Some(
+                crate::syntax::Nsid::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
@@ -3312,17 +3393,15 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivitySubjectGroupCborView<'a> {
                     field_id = Some(decoder.text()?);
                 }
                 b"actors" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_actors.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_actors.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_actors.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 b"subject" => {
@@ -3339,36 +3418,27 @@ impl<'a> UnspeccedGetAtmosphereTimelineActivitySubjectGroupCborView<'a> {
                     );
                 }
                 b"activities" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_activities.push(
-                                UnspeccedGetAtmosphereTimelineActivityGroupItem::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_activities.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_activities.push(
+                            UnspeccedGetAtmosphereTimelineActivityGroupItem::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 b"collection" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_collection = Some(
-                            crate::syntax::Nsid::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_collection = Some(
+                        crate::syntax::Nsid::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -3501,7 +3571,7 @@ impl<'de> serde::Deserialize<'de> for UnspeccedGetAtmosphereTimelineOutputFeedUn
 
 impl UnspeccedGetAtmosphereTimelineOutputFeedUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -3532,52 +3602,35 @@ impl UnspeccedGetAtmosphereTimelineOutputFeedUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "app.bsky.unspecced.getAtmosphereTimeline#activityItem" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = UnspeccedGetAtmosphereTimelineActivityItem::decode_cbor(&mut dec)?;
+                let inner =
+                    UnspeccedGetAtmosphereTimelineActivityItem::decode_cbor(probe.into_decoder())?;
                 Ok(UnspeccedGetAtmosphereTimelineOutputFeedUnion::UnspeccedGetAtmosphereTimelineActivityItem(Box::new(inner)))
             }
             "app.bsky.unspecced.getAtmosphereTimeline#activityActorGroup" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    UnspeccedGetAtmosphereTimelineActivityActorGroup::decode_cbor(&mut dec)?;
+                let inner = UnspeccedGetAtmosphereTimelineActivityActorGroup::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(UnspeccedGetAtmosphereTimelineOutputFeedUnion::UnspeccedGetAtmosphereTimelineActivityActorGroup(Box::new(inner)))
             }
             "app.bsky.unspecced.getAtmosphereTimeline#activitySubjectGroup" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    UnspeccedGetAtmosphereTimelineActivitySubjectGroup::decode_cbor(&mut dec)?;
+                let inner = UnspeccedGetAtmosphereTimelineActivitySubjectGroup::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(UnspeccedGetAtmosphereTimelineOutputFeedUnion::UnspeccedGetAtmosphereTimelineActivitySubjectGroup(Box::new(inner)))
             }
-            _ => Ok(UnspeccedGetAtmosphereTimelineOutputFeedUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(UnspeccedGetAtmosphereTimelineOutputFeedUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
@@ -3607,7 +3660,7 @@ pub struct UnspeccedGetAtmosphereTimelineViewerState {
 
 impl UnspeccedGetAtmosphereTimelineViewerState {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(30);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -3654,20 +3707,23 @@ impl UnspeccedGetAtmosphereTimelineViewerState {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x6a\x73\x75\x62\x73\x63\x72\x69\x62\x65\x64", |decoder| {
+            field_subscribed = Some(decoder.bool()?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "subscribed" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_subscribed = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                b"subscribed" => {
+                    field_subscribed = Some(decoder.bool()?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -3765,30 +3821,18 @@ impl<'a> UnspeccedGetAtmosphereTimelineViewerStateCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x6a\x73\x75\x62\x73\x63\x72\x69\x62\x65\x64", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Bool(b) = value {
-                field_subscribed = Some(b);
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-            }
+            field_subscribed = Some(decoder.bool()?);
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"subscribed" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_subscribed = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_subscribed = Some(decoder.bool()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

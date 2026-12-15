@@ -18,7 +18,7 @@ pub struct JetstreamPlanSnapshotBlockRange {
 
 impl JetstreamPlanSnapshotBlockRange {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(33);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -73,52 +73,30 @@ impl JetstreamPlanSnapshotBlockRange {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x6c\x61\x73\x74", |decoder| {
+            field_last = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x66\x69\x72\x73\x74", |decoder| {
+            field_first = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "last" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_last = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_last = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"last" => {
+                    field_last = Some(decoder.i64()?);
                 }
-                "first" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_first = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_first = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"first" => {
+                    field_first = Some(decoder.i64()?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -247,91 +225,25 @@ impl<'a> JetstreamPlanSnapshotBlockRangeCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x64\x6c\x61\x73\x74", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_last = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_last = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_last = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(b"\x65\x66\x69\x72\x73\x74", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_first = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_first = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_first = Some(decoder.i64()?);
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"last" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_last = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_last = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_last = Some(decoder.i64()?);
                 }
                 b"first" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_first = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_first = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_first = Some(decoder.i64()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -428,7 +340,7 @@ pub struct JetstreamPlanSnapshotSegment {
 
 impl JetstreamPlanSnapshotSegment {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(180);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -536,107 +448,76 @@ impl JetstreamPlanSnapshotSegment {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x6d\x6f\x64\x65", |decoder| {
+            field_mode = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x64\x6e\x61\x6d\x65", |decoder| {
+            field_name = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x69\x6e\x64\x65\x78", |decoder| {
+            field_index = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x62\x6c\x6f\x63\x6b\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_blocks.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_blocks.push(JetstreamPlanSnapshotBlockRange::decode_cbor(arr.decoder)?);
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6d\x61\x78\x53\x65\x71", |decoder| {
+            field_max_seq = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6d\x69\x6e\x53\x65\x71", |decoder| {
+            field_min_seq = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x68\x63\x68\x65\x63\x6b\x73\x75\x6d", |decoder| {
+            field_checksum = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "mode" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_mode = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                b"mode" => {
+                    field_mode = Some(decoder.text()?.to_owned());
+                }
+                b"name" => {
+                    field_name = Some(decoder.text()?.to_owned());
+                }
+                b"index" => {
+                    field_index = Some(decoder.i64()?);
+                }
+                b"blocks" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_blocks.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_blocks
+                            .push(JetstreamPlanSnapshotBlockRange::decode_cbor(arr.decoder)?);
                     }
                 }
-                "name" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_name = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"maxSeq" => {
+                    field_max_seq = Some(decoder.i64()?);
                 }
-                "index" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_index = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_index = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"minSeq" => {
+                    field_min_seq = Some(decoder.i64()?);
                 }
-                "blocks" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_blocks
-                                .push(JetstreamPlanSnapshotBlockRange::from_cbor_value(item)?);
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "maxSeq" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_max_seq = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_max_seq = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                "minSeq" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_min_seq = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_min_seq = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                "checksum" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_checksum = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"checksum" => {
+                    field_checksum = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -865,71 +746,24 @@ impl<'a> JetstreamPlanSnapshotSegmentCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x65\x69\x6e\x64\x65\x78", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_index = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_index = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_index = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x62\x6c\x6f\x63\x6b\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_blocks.push(JetstreamPlanSnapshotBlockRange::from_cbor_value(item)?);
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_blocks.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_blocks.push(JetstreamPlanSnapshotBlockRange::decode_cbor(arr.decoder)?);
             }
             Ok(())
         })?;
         entries.try_field(b"\x66\x6d\x61\x78\x53\x65\x71", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_max_seq = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_max_seq = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_max_seq = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x6d\x69\x6e\x53\x65\x71", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_min_seq = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_min_seq = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_min_seq = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(b"\x68\x63\x68\x65\x63\x6b\x73\x75\x6d", |decoder| {
@@ -945,85 +779,30 @@ impl<'a> JetstreamPlanSnapshotSegmentCborView<'a> {
                     field_name = Some(decoder.text()?);
                 }
                 b"index" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_index = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_index = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_index = Some(decoder.i64()?);
                 }
                 b"blocks" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_blocks
-                                .push(JetstreamPlanSnapshotBlockRange::from_cbor_value(item)?);
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_blocks.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_blocks
+                            .push(JetstreamPlanSnapshotBlockRange::decode_cbor(arr.decoder)?);
                     }
                 }
                 b"maxSeq" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_max_seq = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_max_seq = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_max_seq = Some(decoder.i64()?);
                 }
                 b"minSeq" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_min_seq = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_min_seq = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_min_seq = Some(decoder.i64()?);
                 }
                 b"checksum" => {
                     field_checksum = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -1077,7 +856,7 @@ pub struct JetstreamPlanSnapshotStats {
 
 impl JetstreamPlanSnapshotStats {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(83);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1148,92 +927,53 @@ impl JetstreamPlanSnapshotStats {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x67\x65\x6e\x74\x72\x69\x65\x73", |decoder| {
+            field_entries = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6d\x62\x6c\x6f\x63\x6b\x73\x4d\x61\x74\x63\x68\x65\x64",
+            |decoder| {
+                field_blocks_matched = Some(decoder.i64()?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6f\x73\x65\x67\x6d\x65\x6e\x74\x73\x4d\x61\x74\x63\x68\x65\x64",
+            |decoder| {
+                field_segments_matched = Some(decoder.i64()?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x70\x73\x65\x67\x6d\x65\x6e\x74\x73\x45\x78\x61\x6d\x69\x6e\x65\x64",
+            |decoder| {
+                field_segments_examined = Some(decoder.i64()?);
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "entries" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_entries = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_entries = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"entries" => {
+                    field_entries = Some(decoder.i64()?);
                 }
-                "blocksMatched" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_blocks_matched = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_blocks_matched = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"blocksMatched" => {
+                    field_blocks_matched = Some(decoder.i64()?);
                 }
-                "segmentsMatched" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_segments_matched = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_segments_matched = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"segmentsMatched" => {
+                    field_segments_matched = Some(decoder.i64()?);
                 }
-                "segmentsExamined" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_segments_examined = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_segments_examined = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"segmentsExamined" => {
+                    field_segments_examined = Some(decoder.i64()?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1420,178 +1160,48 @@ impl<'a> JetstreamPlanSnapshotStatsCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x67\x65\x6e\x74\x72\x69\x65\x73", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_entries = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_entries = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_entries = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(
             b"\x6d\x62\x6c\x6f\x63\x6b\x73\x4d\x61\x74\x63\x68\x65\x64",
             |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_blocks_matched = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_blocks_matched = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
+                field_blocks_matched = Some(decoder.i64()?);
                 Ok(())
             },
         )?;
         entries.try_field(
             b"\x6f\x73\x65\x67\x6d\x65\x6e\x74\x73\x4d\x61\x74\x63\x68\x65\x64",
             |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_segments_matched = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_segments_matched = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
+                field_segments_matched = Some(decoder.i64()?);
                 Ok(())
             },
         )?;
         entries.try_field(
             b"\x70\x73\x65\x67\x6d\x65\x6e\x74\x73\x45\x78\x61\x6d\x69\x6e\x65\x64",
             |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_segments_examined = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_segments_examined = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
+                field_segments_examined = Some(decoder.i64()?);
                 Ok(())
             },
         )?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"entries" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_entries = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_entries = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_entries = Some(decoder.i64()?);
                 }
                 b"blocksMatched" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_blocks_matched = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_blocks_matched = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_blocks_matched = Some(decoder.i64()?);
                 }
                 b"segmentsMatched" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_segments_matched = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_segments_matched = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_segments_matched = Some(decoder.i64()?);
                 }
                 b"segmentsExamined" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_segments_examined = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_segments_examined = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_segments_examined = Some(decoder.i64()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

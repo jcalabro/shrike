@@ -43,7 +43,7 @@ pub struct TeamListOnlineMembersOnlineMember {
 
 impl TeamListOnlineMembersOnlineMember {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(91);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -98,34 +98,42 @@ impl TeamListOnlineMembersOnlineMember {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x64\x69\x64", |decoder| {
+            field_did = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x6c\x61\x73\x74\x41\x63\x74\x69\x76\x65", |decoder| {
+            field_last_active = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "did" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_did = Some(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"did" => {
+                    field_did = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "lastActive" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_last_active = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"lastActive" => {
+                    field_last_active = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -244,15 +252,10 @@ impl<'a> TeamListOnlineMembersOnlineMemberCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x63\x64\x69\x64", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_did = Some(
-                    crate::syntax::Did::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_did = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         entries.try_field(b"\x6a\x6c\x61\x73\x74\x41\x63\x74\x69\x76\x65", |decoder| {
@@ -265,15 +268,10 @@ impl<'a> TeamListOnlineMembersOnlineMemberCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"did" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_did = Some(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_did = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 b"lastActive" => {
                     field_last_active = Some(
@@ -282,11 +280,9 @@ impl<'a> TeamListOnlineMembersOnlineMemberCborView<'a> {
                     );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

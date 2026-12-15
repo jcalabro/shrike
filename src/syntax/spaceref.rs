@@ -55,42 +55,78 @@ impl SpaceRef {
     }
 
     /// Validate a space reference without allocating.
+    #[inline]
+    pub(crate) fn check_bytes(raw: &[u8]) -> bool {
+        if raw.is_empty() || raw.len() > MAX_AT_URI_LEN || !raw.starts_with(b"at:space/") {
+            return false;
+        }
+        let rest = &raw[SPACE_URI_PREFIX.len()..];
+        let Some(s1) = rest.iter().position(|&c| c == b'/') else {
+            return false;
+        };
+        let after1 = &rest[s1 + 1..];
+        let Some(s2) = after1.iter().position(|&c| c == b'/') else {
+            return false;
+        };
+        let skey = &after1[s2 + 1..];
+        // Did, Nsid, and RecordKey all reject '#', '?', and '/'.
+        Did::check_bytes(&rest[..s1])
+            && Nsid::check_bytes(&after1[..s2]).is_some()
+            && RecordKey::check_bytes(skey)
+    }
+
+    /// Validate a space reference without allocating.
+    #[inline]
     pub(crate) fn validate(raw: &str) -> Result<(), SyntaxError> {
+        if Self::check_bytes(raw.as_bytes()) {
+            return Ok(());
+        }
+        Err(Self::validate_slow(raw))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn validate_slow(raw: &str) -> SyntaxError {
         let err = |msg: &str| SyntaxError::InvalidSpaceRef(format!("{raw:?}: {msg}"));
 
         if raw.is_empty() {
-            return Err(err("empty"));
+            return err("empty");
         }
         if raw.len() > MAX_AT_URI_LEN {
-            return Err(err("too long"));
+            return err("too long");
         }
         let Some(rest) = raw.strip_prefix(SPACE_URI_PREFIX) else {
-            return Err(err("must start with \"at:space/\""));
+            return err("must start with \"at:space/\"");
         };
         if rest.contains('#') {
-            return Err(err("fragments are not allowed in space ref"));
+            return err("fragments are not allowed in space ref");
         }
         if rest.contains('?') {
-            return Err(err("query strings are not allowed in space ref"));
+            return err("query strings are not allowed in space ref");
         }
         if rest.ends_with('/') {
-            return Err(err("trailing slash is not allowed"));
+            return err("trailing slash is not allowed");
         }
 
         let mut parts = rest.split('/');
         let (Some(space_did), Some(space_type), Some(skey), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
         else {
-            return Err(err(
+            return err(
                 "must have exactly 3 segments after \"at:space/\" (spaceDid/spaceType/skey)",
-            ));
+            );
         };
 
-        Did::validate(space_did).map_err(|e| err(&format!("invalid spaceDid: {e}")))?;
-        Nsid::validate(space_type).map_err(|e| err(&format!("invalid spaceType: {e}")))?;
-        RecordKey::validate(skey).map_err(|e| err(&format!("invalid skey: {e}")))?;
-
-        Ok(())
+        if let Err(e) = Did::validate(space_did) {
+            return err(&format!("invalid spaceDid: {e}"));
+        }
+        if let Err(e) = Nsid::validate(space_type) {
+            return err(&format!("invalid spaceType: {e}"));
+        }
+        if let Err(e) = RecordKey::validate(skey) {
+            return err(&format!("invalid skey: {e}"));
+        }
+        err("invalid space ref")
     }
 
     /// Returns the inner string slice.
@@ -229,9 +265,26 @@ impl Serialize for SpaceRef {
 
 impl<'de> Deserialize<'de> for SpaceRef {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        SpaceRef::validate(&s).map_err(serde::de::Error::custom)?;
-        Ok(Self(s))
+        struct SpaceRefVisitor;
+
+        impl serde::de::Visitor<'_> for SpaceRefVisitor {
+            type Value = SpaceRef;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an AT Protocol space ref")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                SpaceRef::parse(v).map_err(E::custom)
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                SpaceRef::validate(&v).map_err(E::custom)?;
+                Ok(SpaceRef(v))
+            }
+        }
+
+        deserializer.deserialize_str(SpaceRefVisitor)
     }
 }
 

@@ -77,32 +77,33 @@ where
     let commit = parse_repo_star_meta(&star)?;
 
     let mut lthash = LtHash::new();
-    let mut prev_key: Option<Vec<u8>> = None;
+    let mut prev_key = Vec::with_capacity(64);
+    let mut cur_key = Vec::with_capacity(64);
+    let mut has_prev = false;
 
-    while let Some(pair) = star.next_pair()? {
-        if let Some(ref prev) = prev_key
-            && pair.key.as_slice() <= prev.as_slice()
-        {
+    while let Some(value) = star.next_pair_key_into(&mut cur_key)? {
+        if has_prev && cur_key.as_slice() <= prev_key.as_slice() {
             return Err(SpaceError::InvalidArchive(
                 "duplicate or out-of-order key in atproto-space-repo STAR".into(),
             ));
         }
-        let key_str = std::str::from_utf8(&pair.key).map_err(|_| {
+        let key_str = std::str::from_utf8(&cur_key).map_err(|_| {
             SpaceError::InvalidArchive("non-UTF-8 key in atproto-space-repo STAR".into())
         })?;
         let (collection, rkey) = parse_record_path(key_str)?;
-        validate_atproto_record(&pair.value).map_err(|e| {
+        validate_atproto_record(&value).map_err(|e| {
             SpaceError::InvalidArchive(format!("invalid ATProto CBOR record at {key_str:?}: {e}"))
         })?;
-        let cid = Cid::compute(Codec::Drisl, &pair.value);
+        let cid = Cid::compute(Codec::Drisl, &value);
         lthash.add(&collection, &rkey, &cid);
 
-        prev_key = Some(pair.key);
+        std::mem::swap(&mut prev_key, &mut cur_key);
+        has_prev = true;
         on_record(RepoStarRecord {
             collection,
             rkey,
             cid,
-            cbor: pair.value,
+            cbor: value,
         })?;
     }
 
@@ -127,37 +128,71 @@ pub fn write_repo_star<W: Write>(
             commit.ver
         )));
     }
-    let rev_str = commit.rev.to_string();
+    let rev_ascii = commit.rev.to_ascii();
+    let rev_str = std::str::from_utf8(&rev_ascii).unwrap_or_default();
     let meta = Value::Map(vec![
         ("$type", Value::Text(SPACE_REPO_STAR_TYPE)),
         ("data", Value::Bytes(&commit.data)),
         ("repo", Value::Text(commit.repo.as_str())),
-        ("rev", Value::Text(&rev_str)),
+        ("rev", Value::Text(rev_str)),
         ("space", Value::Text(commit.space.as_str())),
         ("ver", Value::Unsigned(COMMIT_VERSION as u64)),
     ]);
     let meta_bytes = encode_value(&meta)?;
     let mut w = Writer::new(writer, &meta_bytes)?;
 
-    let mut keyed: Vec<(Vec<u8>, &[u8])> = records
-        .iter()
-        .map(|(c, r, v)| (format!("{c}/{r}").into_bytes(), v.as_slice()))
-        .collect();
-    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut order: Vec<usize> = (0..records.len()).collect();
+    order.sort_by(|&a, &b| {
+        cmp_record_path(
+            records[a].0.as_str(),
+            records[a].1.as_str(),
+            records[b].0.as_str(),
+            records[b].1.as_str(),
+        )
+    });
 
-    let mut prev: Option<&[u8]> = None;
-    for (k, v) in &keyed {
-        if prev == Some(k.as_slice()) {
+    let mut key_buf = Vec::with_capacity(64);
+    let mut prev_idx: Option<usize> = None;
+    for &idx in &order {
+        let (c, r, v) = &records[idx];
+        if let Some(p) = prev_idx
+            && records[p].0 == *c
+            && records[p].1 == *r
+        {
             return Err(SpaceError::InvalidArchive(
                 "duplicate record key in write_repo_star".into(),
             ));
         }
         validate_atproto_record(v)?;
-        w.write_pair(k, v)?;
-        prev = Some(k.as_slice());
+        key_buf.clear();
+        key_buf.extend_from_slice(c.as_str().as_bytes());
+        key_buf.push(b'/');
+        key_buf.extend_from_slice(r.as_str().as_bytes());
+        w.write_pair(&key_buf, v)?;
+        prev_idx = Some(idx);
     }
 
     Ok(w.finish()?)
+}
+
+/// Compare two `(collection, rkey)` pairs in exact bytewise `"{collection}/{rkey}"` order
+/// without allocating formatted strings.
+#[inline]
+fn cmp_record_path(c1: &str, r1: &str, c2: &str, r2: &str) -> std::cmp::Ordering {
+    if c1 == c2 {
+        return r1.cmp(r2);
+    }
+    let b1 = c1.as_bytes();
+    let b2 = c2.as_bytes();
+    let min = b1.len().min(b2.len());
+    match b1[..min].cmp(&b2[..min]) {
+        std::cmp::Ordering::Equal => {
+            let next1 = b1.get(min).copied().unwrap_or(b'/');
+            let next2 = b2.get(min).copied().unwrap_or(b'/');
+            next1.cmp(&next2)
+        }
+        ord => ord,
+    }
 }
 
 fn parse_repo_star_meta<R: Read>(star: &Reader<R>) -> Result<SpaceCommit, SpaceError> {

@@ -28,13 +28,7 @@ use bumpalo::Bump;
 
 use crate::cbor::CborError;
 use crate::cbor::cid::Cid;
-use crate::cbor::decode::Decoder;
-
-/// Maximum nesting depth — mirrors the limit in the standard decoder.
-const MAX_DEPTH: usize = 64;
-
-/// Maximum collection length — mirrors the limit in the standard decoder.
-const MAX_COLLECTION_LEN: usize = 500_000;
+use crate::cbor::decode::{DecodeErr, Decoder, ErrKind, MAX_DEPTH, str_from_utf8_fast, tag_err};
 
 /// Decoded DRISL value with bump-allocated collections.
 ///
@@ -67,199 +61,135 @@ impl<'data> Decoder<'data> {
         &mut self,
         bump: &'bump Bump,
     ) -> Result<BumpValue<'bump, 'data>, CborError> {
-        self.decode_bump_inner(bump, 0)
+        self.decode_bump_fast(bump, 0)
+            .map_err(DecodeErr::into_cbor_error)
     }
 
-    fn decode_bump_inner<'bump>(
+    #[inline]
+    fn decode_bump_fast<'bump>(
         &mut self,
         bump: &'bump Bump,
         depth: usize,
-    ) -> Result<BumpValue<'bump, 'data>, CborError> {
+    ) -> Result<BumpValue<'bump, 'data>, DecodeErr> {
         if depth >= MAX_DEPTH {
-            return Err(CborError::InvalidCbor(
-                "maximum nesting depth exceeded".into(),
-            ));
+            return Err(DecodeErr::new(ErrKind::MaxDepth));
         }
-        let initial_byte = self.read_byte()?;
+        let b = self.read_byte_fast()?;
+        self.decode_bump_item(bump, b, depth)
+    }
+
+    #[inline(always)]
+    fn decode_bump_item<'bump>(
+        &mut self,
+        bump: &'bump Bump,
+        initial_byte: u8,
+        depth: usize,
+    ) -> Result<BumpValue<'bump, 'data>, DecodeErr> {
+        if initial_byte < 24 {
+            return Ok(BumpValue::Unsigned(u64::from(initial_byte)));
+        }
         let major = initial_byte >> 5;
         let additional = initial_byte & 0x1f;
 
         match major {
             0 => {
-                let n = self.read_argument(additional)?;
-                // See standard decoder: reject unsigned values above i64::MAX
-                // (AT Protocol integers are signed 64-bit).
+                let n = self.read_argument_fast(additional)?;
                 if n > i64::MAX as u64 {
-                    return Err(CborError::InvalidCbor(
-                        "unsigned integer exceeds i64 range".into(),
-                    ));
+                    return Err(DecodeErr::new(ErrKind::UnsignedRange));
                 }
                 Ok(BumpValue::Unsigned(n))
             }
             1 => {
-                let n = self.read_argument(additional)?;
-                let val = if n <= i64::MAX as u64 {
-                    -1 - (n as i64)
-                } else {
-                    return Err(CborError::InvalidCbor(
-                        "negative integer too large for i64".into(),
-                    ));
-                };
-                Ok(BumpValue::Signed(val))
+                let n = self.read_argument_fast(additional)?;
+                if n > i64::MAX as u64 {
+                    return Err(DecodeErr::new(ErrKind::NegativeRange));
+                }
+                Ok(BumpValue::Signed(-1 - (n as i64)))
             }
-            2 => {
-                let len = self.read_argument(additional)?;
-                let len_usize = usize::try_from(len)
-                    .map_err(|_| CborError::InvalidCbor("length exceeds platform limits".into()))?;
-                let bytes = self.read_slice(len_usize)?;
-                Ok(BumpValue::Bytes(bytes))
-            }
+            2 => Ok(BumpValue::Bytes(self.read_string_fast(additional)?)),
             3 => {
-                let len = self.read_argument(additional)?;
-                let len_usize = usize::try_from(len)
-                    .map_err(|_| CborError::InvalidCbor("length exceeds platform limits".into()))?;
-                let bytes = self.read_slice(len_usize)?;
-                let text = match simdutf8::basic::from_utf8(bytes) {
-                    Ok(s) => s,
-                    Err(_) => {
-                        return Err(CborError::InvalidCbor(
-                            "invalid UTF-8 in text string".into(),
-                        ));
-                    }
-                };
-                Ok(BumpValue::Text(text))
+                let bytes = self.read_string_fast(additional)?;
+                Ok(BumpValue::Text(str_from_utf8_fast(bytes)?))
             }
-            4 => {
-                let len = self.read_argument(additional)?;
-                let len_usize = usize::try_from(len)
-                    .map_err(|_| CborError::InvalidCbor("length exceeds platform limits".into()))?;
-                if len_usize > MAX_COLLECTION_LEN {
-                    return Err(CborError::InvalidCbor(
-                        "array length exceeds maximum".into(),
-                    ));
-                }
-                // Every array element occupies at least one input byte, so a
-                // length exceeding the remaining bytes is a truncated/malformed
-                // input — reject it rather than silently truncating the array
-                // (which would diverge from the standard decoder). This also
-                // bounds the allocation below by the input size.
-                if len_usize > self.remaining() {
-                    return Err(CborError::InvalidCbor(
-                        "array length exceeds remaining input".into(),
-                    ));
-                }
-                let items = bump.alloc_slice_fill_with(len_usize, |_| BumpValue::Null);
-                for item in items.iter_mut() {
-                    *item = self.decode_bump_inner(bump, depth + 1)?;
-                }
-                Ok(BumpValue::Array(items))
-            }
-            5 => {
-                let len = self.read_argument(additional)?;
-                let len_usize = usize::try_from(len)
-                    .map_err(|_| CborError::InvalidCbor("length exceeds platform limits".into()))?;
-                if len_usize > MAX_COLLECTION_LEN {
-                    return Err(CborError::InvalidCbor("map length exceeds maximum".into()));
-                }
-                // Every map entry occupies at least two input bytes (1-byte key
-                // header + 1-byte value); a length exceeding half the remaining
-                // bytes is truncated/malformed. Reject rather than allocating.
-                if len_usize > self.remaining() / 2 {
-                    return Err(CborError::InvalidCbor(
-                        "map length exceeds remaining input".into(),
-                    ));
-                }
-                let entries = bump.alloc_slice_fill_with(len_usize, |_| ("", BumpValue::Null));
-                let mut prev_key_bytes: &[u8] = &[];
-                for entry in entries.iter_mut() {
-                    // Decode text key inline (same as standard decoder)
-                    let key_start = self.position();
-                    let key_byte = self.read_byte()?;
-                    let key_major = key_byte >> 5;
-                    if key_major != 3 {
-                        return Err(CborError::InvalidCbor(
-                            "map keys must be text strings".into(),
-                        ));
-                    }
-                    let key_additional = key_byte & 0x1f;
-                    let key_len = self.read_argument(key_additional)?;
-                    let key_len_usize = usize::try_from(key_len).map_err(|_| {
-                        CborError::InvalidCbor("length exceeds platform limits".into())
-                    })?;
-                    let key_bytes = self.read_slice(key_len_usize)?;
-                    let key = match simdutf8::basic::from_utf8(key_bytes) {
-                        Ok(s) => s,
-                        Err(_) => {
-                            return Err(CborError::InvalidCbor(
-                                "invalid UTF-8 in text string".into(),
-                            ));
-                        }
-                    };
-                    let key_encoded = &self.raw_input()[key_start..self.position()];
-
-                    // Check canonical order
-                    if !prev_key_bytes.is_empty() {
-                        match prev_key_bytes.cmp(key_encoded) {
-                            std::cmp::Ordering::Greater => {
-                                return Err(CborError::InvalidCbor(
-                                    "map keys not in canonical sort order".into(),
-                                ));
-                            }
-                            std::cmp::Ordering::Equal => {
-                                return Err(CborError::InvalidCbor("duplicate map key".into()));
-                            }
-                            std::cmp::Ordering::Less => {}
-                        }
-                    }
-                    prev_key_bytes = key_encoded;
-
-                    let value = self.decode_bump_inner(bump, depth + 1)?;
-                    *entry = (key, value);
-                }
-                Ok(BumpValue::Map(entries))
-            }
+            4 => self.decode_bump_array(bump, additional, depth),
+            5 => self.decode_bump_map(bump, additional, depth),
             6 => {
-                let tag_num = self.read_argument(additional)?;
+                let tag_num = self.read_argument_fast(additional)?;
                 if tag_num != 42 {
-                    return Err(CborError::InvalidCbor(format!(
-                        "unsupported CBOR tag: {tag_num} (only tag 42 is allowed)"
-                    )));
+                    return Err(tag_err(tag_num));
                 }
-                Ok(BumpValue::Cid(self.read_tag42_body()?))
+                Ok(BumpValue::Cid(self.read_tag42_body_fast()?))
             }
-            7 => match additional {
+            _ => match additional {
                 20 => Ok(BumpValue::Bool(false)),
                 21 => Ok(BumpValue::Bool(true)),
                 22 => Ok(BumpValue::Null),
-                24 => Err(CborError::InvalidCbor("unsupported simple value".into())),
-                25 => Err(CborError::InvalidCbor(
-                    "half-precision floats not allowed in DRISL".into(),
-                )),
-                26 => Err(CborError::InvalidCbor(
-                    "single-precision floats not allowed in DRISL".into(),
-                )),
+                24 => Err(DecodeErr::new(ErrKind::Simple24)),
+                25 => Err(DecodeErr::new(ErrKind::HalfFloat)),
+                26 => Err(DecodeErr::new(ErrKind::SingleFloat)),
                 27 => {
-                    let bytes = self.read_fixed::<8>()?;
+                    let bytes = self.read_fixed_fast::<8>()?;
                     let val = f64::from_bits(u64::from_be_bytes(bytes));
                     if val.is_nan() {
-                        return Err(CborError::InvalidCbor("NaN not allowed in DRISL".into()));
+                        return Err(DecodeErr::new(ErrKind::NanFloat));
                     }
                     if val.is_infinite() {
-                        return Err(CborError::InvalidCbor(
-                            "Infinity not allowed in DRISL".into(),
-                        ));
+                        return Err(DecodeErr::new(ErrKind::InfFloat));
                     }
                     Ok(BumpValue::Float(val))
                 }
-                31 => Err(CborError::InvalidCbor(
-                    "indefinite length not allowed in DRISL".into(),
+                31 => Err(DecodeErr::new(ErrKind::Indefinite)),
+                _ => Err(DecodeErr::with_arg(
+                    ErrKind::SimpleOther,
+                    u32::from(additional),
                 )),
-                _ => Err(CborError::InvalidCbor(format!(
-                    "unsupported simple value: {additional}"
-                ))),
             },
-            _ => Err(CborError::InvalidCbor("invalid major type".into())),
         }
+    }
+
+    fn decode_bump_array<'bump>(
+        &mut self,
+        bump: &'bump Bump,
+        additional: u8,
+        depth: usize,
+    ) -> Result<BumpValue<'bump, 'data>, DecodeErr> {
+        let len_usize = self.collection_len_fast(additional, ErrKind::ArrayTooLong)?;
+        if len_usize > self.remaining() {
+            return Err(DecodeErr::new(ErrKind::ArrayExceedsInput));
+        }
+        let next_depth = depth + 1;
+        if len_usize > 0 && next_depth >= MAX_DEPTH {
+            return Err(DecodeErr::new(ErrKind::MaxDepth));
+        }
+        let items = bump.alloc_slice_try_fill_with(len_usize, |_| {
+            let b = self.read_byte_fast()?;
+            self.decode_bump_item(bump, b, next_depth)
+        })?;
+        Ok(BumpValue::Array(items))
+    }
+
+    fn decode_bump_map<'bump>(
+        &mut self,
+        bump: &'bump Bump,
+        additional: u8,
+        depth: usize,
+    ) -> Result<BumpValue<'bump, 'data>, DecodeErr> {
+        let len_usize = self.collection_len_fast(additional, ErrKind::MapTooLong)?;
+        if len_usize > self.remaining() / 2 {
+            return Err(DecodeErr::new(ErrKind::MapExceedsInput));
+        }
+        let next_depth = depth + 1;
+        let mut prev_key_bytes: &[u8] = &[];
+        let entries = bump.alloc_slice_try_fill_with(len_usize, |_| {
+            let key = self.read_map_key_fast(&mut prev_key_bytes)?;
+            if next_depth >= MAX_DEPTH {
+                return Err(DecodeErr::new(ErrKind::MaxDepth));
+            }
+            let b = self.read_byte_fast()?;
+            let value = self.decode_bump_item(bump, b, next_depth)?;
+            Ok((key, value))
+        })?;
+        Ok(BumpValue::Map(entries))
     }
 }
 

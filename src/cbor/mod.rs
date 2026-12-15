@@ -194,17 +194,30 @@ fn write_map<const SORT: bool>(
     entries: &[(&str, Value)],
 ) -> Result<(), Rejected> {
     encode::put_head(buf, 5, entries.len() as u64);
-    // Sorting allocates, so the sorting pass first checks whether it must.
+    // Sorting allocates only for large maps; maps of <= 16 entries sort indices on stack.
     if SORT
         && !entries
             .windows(2)
             .all(|w| cbor_key_cmp(w[0].0, w[1].0).is_lt())
     {
-        let mut sorted: Vec<_> = entries.iter().collect();
-        sorted.sort_by(|a, b| cbor_key_cmp(a.0, b.0));
-        for (key, value) in sorted {
-            encode::put_text(buf, key);
-            write_item::<SORT>(buf, value)?;
+        if entries.len() <= 16 {
+            let mut idx = [0usize; 16];
+            for (slot, i) in idx[..entries.len()].iter_mut().zip(0..entries.len()) {
+                *slot = i;
+            }
+            idx[..entries.len()].sort_by(|&a, &b| cbor_key_cmp(entries[a].0, entries[b].0));
+            for &i in &idx[..entries.len()] {
+                let (key, value) = &entries[i];
+                encode::put_text(buf, key);
+                write_item::<SORT>(buf, value)?;
+            }
+        } else {
+            let mut sorted: Vec<_> = entries.iter().collect();
+            sorted.sort_by(|a, b| cbor_key_cmp(a.0, b.0));
+            for (key, value) in sorted {
+                encode::put_text(buf, key);
+                write_item::<SORT>(buf, value)?;
+            }
         }
         return Ok(());
     }

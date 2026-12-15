@@ -410,3 +410,8 @@ required-features = ["crypto"]
 name = "space_benchmarks"
 harness = false
 required-features = ["space"]
+
+[[bench]]
+name = "protocol_benchmarks"
+harness = false
+required-features = ["syntax", "api", "jetstream", "sync", "streaming"]

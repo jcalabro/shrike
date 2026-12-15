@@ -6,8 +6,6 @@
 
 use std::fmt;
 
-use sha2::{Digest, Sha256};
-
 use crate::cbor::Cid;
 use crate::space::SpaceError;
 use crate::syntax::{Nsid, RecordKey};
@@ -82,7 +80,7 @@ impl LtHash {
             .update(input)
             .finalize_xof()
             .fill(&mut expanded);
-        mix_swar(&mut self.state, &expanded, true);
+        mix_lanes::<true>(&mut self.state, &expanded);
     }
 
     /// Remove raw element bytes from the set hash.
@@ -92,12 +90,12 @@ impl LtHash {
             .update(input)
             .finalize_xof()
             .fill(&mut expanded);
-        mix_swar(&mut self.state, &expanded, false);
+        mix_lanes::<false>(&mut self.state, &expanded);
     }
 
     /// Compute the 32-byte commit digest: `SHA-256(state)`.
     pub fn digest(&self) -> [u8; 32] {
-        Sha256::digest(*self.state).into()
+        crate::cbor::cid::sha256(&*self.state)
     }
 
     /// Borrow the raw 2048-byte internal state.
@@ -108,13 +106,12 @@ impl LtHash {
     fn mix_record(&mut self, collection: &Nsid, rkey: &RecordKey, cid: &Cid, add: bool) {
         let coll = collection.as_str().as_bytes();
         let rk = rkey.as_str().as_bytes();
-        let cid_str = cid.to_string();
-        let cid_b = cid_str.as_bytes();
+        let cid_b = cid.to_multibase();
         let total = coll.len() + 1 + rk.len() + 1 + cid_b.len();
 
         let mut expanded = [0u8; LTHASH_STATE_SIZE];
-        if total <= 1024 {
-            let mut stack_buf = [0u8; 1024];
+        if total <= 128 {
+            let mut stack_buf = [0u8; 128];
             let mut pos = 0;
             stack_buf[pos..pos + coll.len()].copy_from_slice(coll);
             pos += coll.len();
@@ -124,7 +121,7 @@ impl LtHash {
             pos += rk.len();
             stack_buf[pos] = b'/';
             pos += 1;
-            stack_buf[pos..pos + cid_b.len()].copy_from_slice(cid_b);
+            stack_buf[pos..pos + cid_b.len()].copy_from_slice(&cid_b);
             blake3::Hasher::new()
                 .update(&stack_buf[..total])
                 .finalize_xof()
@@ -135,29 +132,33 @@ impl LtHash {
             hasher.update(b"/");
             hasher.update(rk);
             hasher.update(b"/");
-            hasher.update(cid_b);
+            hasher.update(&cid_b);
             hasher.finalize_xof().fill(&mut expanded);
         }
-        mix_swar(&mut self.state, &expanded, add);
+        if add {
+            mix_lanes::<true>(&mut self.state, &expanded);
+        } else {
+            mix_lanes::<false>(&mut self.state, &expanded);
+        }
     }
 }
 
-/// 64-bit SWAR (4 × `u16` LE lanes per `u64`), zero `unsafe`, zero bounds checks.
-fn mix_swar(state: &mut [u8; LTHASH_STATE_SIZE], buf: &[u8; LTHASH_STATE_SIZE], add: bool) {
-    const MSB_MASK: u64 = 0x8000_8000_8000_8000;
-    for (dst, src) in state.chunks_exact_mut(8).zip(buf.chunks_exact(8)) {
-        let a = u64::from_le_bytes([
-            dst[0], dst[1], dst[2], dst[3], dst[4], dst[5], dst[6], dst[7],
-        ]);
-        let b = u64::from_le_bytes([
-            src[0], src[1], src[2], src[3], src[4], src[5], src[6], src[7],
-        ]);
-        let res = if add {
-            ((a & !MSB_MASK).wrapping_add(b & !MSB_MASK)) ^ ((a ^ b) & MSB_MASK)
+/// Elementwise `u16` little-endian wrapping addition/subtraction over 1024 lanes.
+/// Written over `as_chunks_mut::<2>()` so LLVM auto-vectorizes into SIMD `vpaddw` / `vpsubw`
+/// (16–32 lanes per instruction) with zero `unsafe`.
+#[inline]
+fn mix_lanes<const ADD: bool>(state: &mut [u8; LTHASH_STATE_SIZE], buf: &[u8; LTHASH_STATE_SIZE]) {
+    let (dst_lanes, _) = state.as_chunks_mut::<2>();
+    let (src_lanes, _) = buf.as_chunks::<2>();
+    for (dst, src) in dst_lanes.iter_mut().zip(src_lanes) {
+        let a = u16::from_le_bytes(*dst);
+        let b = u16::from_le_bytes(*src);
+        let res = if ADD {
+            a.wrapping_add(b)
         } else {
-            ((a | MSB_MASK).wrapping_sub(b & !MSB_MASK)) ^ ((a ^ !b) & MSB_MASK)
+            a.wrapping_sub(b)
         };
-        dst.copy_from_slice(&res.to_le_bytes());
+        *dst = res.to_le_bytes();
     }
 }
 
@@ -282,7 +283,11 @@ mod tests {
             let mut b = [0u8; LTHASH_STATE_SIZE];
             b.copy_from_slice(&delta);
 
-            mix_swar(&mut s_swar, &b, add);
+            if add {
+                mix_lanes::<true>(&mut s_swar, &b);
+            } else {
+                mix_lanes::<false>(&mut s_swar, &b);
+            }
             mix_scalar(&mut s_scalar, &b, add);
             prop_assert_eq!(s_swar, s_scalar);
         }

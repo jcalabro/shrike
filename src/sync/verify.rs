@@ -8,9 +8,10 @@ use crate::sync::{DownloadedRepo, SyncError};
 /// Raw codecs. If neither matches the stored CID, verification fails.
 pub fn verify_blocks(repo: &DownloadedRepo) -> Result<(), SyncError> {
     for block in &repo.blocks {
-        let drisl_cid = Cid::compute(Codec::Drisl, &block.data);
-        let raw_cid = Cid::compute(Codec::Raw, &block.data);
-        if block.cid != drisl_cid && block.cid != raw_cid {
+        let hash = crate::cbor::cid::sha256(&block.data);
+        if &hash != block.cid.hash() {
+            let drisl_cid = Cid::from_parts(Codec::Drisl, hash);
+            let raw_cid = Cid::from_parts(Codec::Raw, hash);
             return Err(SyncError::Verification(format!(
                 "CID mismatch for block {}: computed (drisl={}, raw={})",
                 block.cid, drisl_cid, raw_cid

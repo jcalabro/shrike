@@ -1,4 +1,4 @@
-use std::io::{BufReader, Read};
+use std::io::{BufRead, BufReader, Read};
 
 use crate::cbor::{self, CborError};
 use crate::star::{CONTROL_END, CONTROL_PAIR, MAGIC, StarError, validate_meta_bytes};
@@ -46,7 +46,8 @@ impl<R: Read> Reader<R> {
             return Err(StarError::InvalidMagic);
         }
 
-        let meta_bytes = read_frame(&mut inner, "meta", opts.max_meta_len)?;
+        let mut meta_bytes = Vec::new();
+        read_frame_into(&mut inner, "meta", opts.max_meta_len, &mut meta_bytes)?;
         let meta_type = validate_meta_bytes(&meta_bytes)?;
 
         Ok(Self {
@@ -76,23 +77,38 @@ impl<R: Read> Reader<R> {
     /// Read the next key/value pair, or `Ok(None)` after verifying the `0x00`
     /// EOF marker and confirming zero trailing bytes.
     pub fn next_pair(&mut self) -> Result<Option<Pair>, StarError> {
+        let mut key = Vec::new();
+        match self.next_pair_key_into(&mut key)? {
+            Some(value) => Ok(Some(Pair { key, value })),
+            None => Ok(None),
+        }
+    }
+
+    /// Read the next pair, writing the key into `key_buf` (reusing its heap
+    /// allocation across pairs!) and returning an owned `value` buffer.
+    #[inline]
+    pub(crate) fn next_pair_key_into(
+        &mut self,
+        key_buf: &mut Vec<u8>,
+    ) -> Result<Option<Vec<u8>>, StarError> {
         if self.done {
             return Ok(None);
         }
 
-        let mut control = [0u8; 1];
-        if let Err(e) = read_exact_retry(&mut self.inner, &mut control) {
-            self.done = true;
-            return Err(e);
-        }
+        let control = match read_byte_buf(&mut self.inner) {
+            Ok(b) => b,
+            Err(e) => {
+                self.done = true;
+                return Err(e);
+            }
+        };
 
-        match control[0] {
+        match control {
             CONTROL_END => {
                 self.done = true;
-                let mut trailing = [0u8; 1];
                 loop {
-                    match self.inner.read(&mut trailing) {
-                        Ok(0) => return Ok(None),
+                    match self.inner.fill_buf() {
+                        Ok([]) => return Ok(None),
                         Ok(_) => return Err(StarError::TrailingBytes),
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                         Err(e) => return Err(StarError::Io(e)),
@@ -100,21 +116,23 @@ impl<R: Read> Reader<R> {
                 }
             }
             CONTROL_PAIR => {
-                let key = match read_frame(&mut self.inner, "key", self.opts.max_key_len) {
-                    Ok(k) => k,
-                    Err(e) => {
-                        self.done = true;
-                        return Err(e);
-                    }
-                };
-                let value = match read_frame(&mut self.inner, "value", self.opts.max_value_len) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        self.done = true;
-                        return Err(e);
-                    }
-                };
-                Ok(Some(Pair { key, value }))
+                if let Err(e) =
+                    read_frame_into(&mut self.inner, "key", self.opts.max_key_len, key_buf)
+                {
+                    self.done = true;
+                    return Err(e);
+                }
+                let mut value = Vec::new();
+                if let Err(e) = read_frame_into(
+                    &mut self.inner,
+                    "value",
+                    self.opts.max_value_len,
+                    &mut value,
+                ) {
+                    self.done = true;
+                    return Err(e);
+                }
+                Ok(Some(value))
             }
             other => {
                 self.done = true;
@@ -138,20 +156,63 @@ impl<R: Read> Iterator for Reader<R> {
 
 impl<R: Read> std::iter::FusedIterator for Reader<R> {}
 
-fn read_frame<R: Read>(
-    reader: &mut R,
+#[inline]
+fn read_byte_buf<B: BufRead>(reader: &mut B) -> Result<u8, StarError> {
+    loop {
+        match reader.fill_buf() {
+            Ok([]) => return Err(StarError::UnexpectedEof),
+            Ok(buf) => {
+                let b = buf[0];
+                reader.consume(1);
+                return Ok(b);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(StarError::Io(e)),
+        }
+    }
+}
+
+/// Fast minimal-varint reader directly from `BufRead::fill_buf` when buffered.
+#[inline]
+fn read_varint_buf<B: BufRead>(reader: &mut B) -> Result<u64, StarError> {
+    if let Ok(avail) = reader.fill_buf()
+        && !avail.is_empty()
+    {
+        // Single-byte varint fast path (< 128 bytes: nearly all STAR keys!).
+        if avail[0] < 0x80 {
+            let v = u64::from(avail[0]);
+            reader.consume(1);
+            return Ok(v);
+        }
+        if avail.len() >= 9 {
+            let (v, used) = cbor::decode_varint_minimal(avail).map_err(|e| match e {
+                CborError::InvalidCbor(msg) => StarError::InvalidVarint(msg),
+                other => StarError::Cbor(other),
+            })?;
+            reader.consume(used);
+            return Ok(v);
+        }
+    }
+    match cbor::read_varint_minimal(reader) {
+        Ok(n) => Ok(n),
+        Err(CborError::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+            Err(StarError::UnexpectedEof)
+        }
+        Err(CborError::Io(e)) => Err(StarError::Io(e)),
+        Err(CborError::InvalidCbor(msg)) => Err(StarError::InvalidVarint(msg)),
+        Err(e) => Err(StarError::Cbor(e)),
+    }
+}
+
+/// Read a length-prefixed STAR frame directly from `BufRead::fill_buf` into `buf`
+/// without zeroing an 8 KiB temporary stack buffer on every call.
+fn read_frame_into<B: BufRead>(
+    reader: &mut B,
     kind: &'static str,
     max_len: Option<usize>,
-) -> Result<Vec<u8>, StarError> {
-    let len_u64 = match cbor::read_varint_minimal(reader) {
-        Ok(n) => n,
-        Err(CborError::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-            return Err(StarError::UnexpectedEof);
-        }
-        Err(CborError::Io(e)) => return Err(StarError::Io(e)),
-        Err(CborError::InvalidCbor(msg)) => return Err(StarError::InvalidVarint(msg)),
-        Err(e) => return Err(StarError::Cbor(e)),
-    };
+    buf: &mut Vec<u8>,
+) -> Result<(), StarError> {
+    let len_u64 = read_varint_buf(reader)?;
 
     if let Some(max) = max_len
         && len_u64 > max as u64
@@ -169,28 +230,30 @@ fn read_frame<R: Read>(
         max: usize::MAX,
     })?;
 
+    buf.clear();
     if len == 0 {
-        return Ok(Vec::new());
+        return Ok(());
     }
 
-    // Read in bounded chunks when no explicit cap is configured so a truncated
-    // archive declaring a huge length does not trigger a giant upfront allocation.
-    let mut buf = Vec::with_capacity(len.min(64 * 1024));
+    // Reserve in bounded increments so a truncated archive claiming a huge
+    // length does not trigger a giant upfront allocation.
+    buf.reserve(len.min(64 * 1024));
     let mut remaining = len;
-    let mut tmp = [0u8; 8192];
     while remaining > 0 {
-        let to_read = remaining.min(tmp.len());
-        match reader.read(&mut tmp[..to_read]) {
-            Ok(0) => return Err(StarError::UnexpectedEof),
-            Ok(n) => {
-                buf.extend_from_slice(&tmp[..n]);
-                remaining -= n;
+        let consumed = match reader.fill_buf() {
+            Ok([]) => return Err(StarError::UnexpectedEof),
+            Ok(avail) => {
+                let take = remaining.min(avail.len());
+                buf.extend_from_slice(&avail[..take]);
+                take
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(StarError::Io(e)),
-        }
+        };
+        reader.consume(consumed);
+        remaining -= consumed;
     }
-    Ok(buf)
+    Ok(())
 }
 
 fn read_exact_retry<R: Read>(reader: &mut R, mut buf: &mut [u8]) -> Result<(), StarError> {

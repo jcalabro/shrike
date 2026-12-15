@@ -207,6 +207,7 @@ pub struct Stats {
 }
 
 /// The result of parsing one accepted live frame.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum LiveFrame {
     /// A commit, identity, account, or sync event.
@@ -227,6 +228,176 @@ pub enum LiveFrame {
 /// last-wins, which would silently rewrite the record's canonical bytes (and any
 /// CID computed over them), where the Go client rejects the frame.
 pub fn parse_live_frame(bytes: &[u8]) -> Result<Option<LiveFrame>> {
+    if let Some(frame) = try_parse_live_frame_fast(bytes)? {
+        return Ok(Some(frame));
+    }
+    parse_live_frame_slow(bytes)
+}
+
+#[derive(serde::Deserialize)]
+struct FastEnvelope<'a> {
+    #[serde(borrow, rename = "$type")]
+    kind: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    payload: FastPayload<'a>,
+}
+
+#[derive(serde::Deserialize)]
+struct FastPayload<'a> {
+    #[serde(borrow, rename = "$type")]
+    kind: std::borrow::Cow<'a, str>,
+    seq: i64,
+    #[serde(borrow)]
+    did: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    time: std::borrow::Cow<'a, str>,
+    #[serde(borrow, default)]
+    operation: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow, default)]
+    collection: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow, default)]
+    rkey: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow, default)]
+    rev: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow, default)]
+    cid: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow, default)]
+    record: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow, default)]
+    identity: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow, default)]
+    account: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow, default)]
+    sync: Option<&'a serde_json::value::RawValue>,
+}
+
+/// Single-pass zero-`serde_json::Value` fast path for valid `message` live frames.
+/// Falls back (`Ok(None)`) to `parse_live_frame_slow` on `error`, `#info`, unknown
+/// `$type`, or malformed frames so error classifications stay 100% identical.
+fn try_parse_live_frame_fast(bytes: &[u8]) -> Result<Option<LiveFrame>> {
+    let Ok(env) = serde_json::from_slice::<FastEnvelope<'_>>(bytes) else {
+        return Ok(None);
+    };
+    if env.kind != "message" || env.payload.seq <= 0 {
+        return Ok(None);
+    }
+    let p = env.payload;
+    match p.kind.as_ref() {
+        TYPE_COMMIT => {
+            let operation = match p.operation.as_deref() {
+                Some("create") => Operation::Create,
+                Some("update") => Operation::Update,
+                Some("delete") => Operation::Delete,
+                _ => return Ok(None),
+            };
+            let (Some(col_s), Some(rk_s), Some(rev_s)) =
+                (p.collection.as_deref(), p.rkey.as_deref(), p.rev.as_deref())
+            else {
+                return Ok(None);
+            };
+            let Ok(did) = Did::try_from(p.did.as_ref()) else {
+                return Ok(None);
+            };
+            let Ok(time_us) = rfc3339_to_micros(p.time.as_ref()) else {
+                return Ok(None);
+            };
+            let Ok(collection) = Nsid::try_from(col_s) else {
+                return Ok(None);
+            };
+            let Ok(rkey) = RecordKey::try_from(rk_s) else {
+                return Ok(None);
+            };
+            let Ok(rev) = Tid::try_from(rev_s) else {
+                return Ok(None);
+            };
+            let record = match operation {
+                Operation::Delete => None,
+                Operation::Create | Operation::Update => {
+                    let Some(raw_rec) = p.record else {
+                        return Ok(None);
+                    };
+                    let Some(cbor) = crate::cbor::json::encode_json_str_no_dup(
+                        raw_rec.get(),
+                        crate::cbor::json::Integers::Any,
+                    ) else {
+                        return Ok(None);
+                    };
+                    Some(Record::from_wire(cbor, p.cid.as_deref())?)
+                }
+            };
+            Ok(Some(LiveFrame::Event(Event {
+                seq: p.seq as u64,
+                did,
+                time_us,
+                payload: EventPayload::Commit(Commit {
+                    operation,
+                    collection,
+                    rkey,
+                    rev,
+                    record,
+                }),
+            })))
+        }
+        TYPE_IDENTITY => {
+            let Some(raw) = p.identity else {
+                return Ok(None);
+            };
+            let (Ok(did), Ok(time_us), Ok(upstream)) = (
+                Did::try_from(p.did.as_ref()),
+                rfc3339_to_micros(p.time.as_ref()),
+                serde_json::from_str::<SyncSubscribeReposIdentity>(raw.get()),
+            ) else {
+                return Ok(None);
+            };
+            Ok(Some(LiveFrame::Event(Event {
+                seq: p.seq as u64,
+                did,
+                time_us,
+                payload: EventPayload::Identity(upstream),
+            })))
+        }
+        TYPE_ACCOUNT => {
+            let Some(raw) = p.account else {
+                return Ok(None);
+            };
+            let (Ok(did), Ok(time_us), Ok(upstream)) = (
+                Did::try_from(p.did.as_ref()),
+                rfc3339_to_micros(p.time.as_ref()),
+                serde_json::from_str::<SyncSubscribeReposAccount>(raw.get()),
+            ) else {
+                return Ok(None);
+            };
+            Ok(Some(LiveFrame::Event(Event {
+                seq: p.seq as u64,
+                did,
+                time_us,
+                payload: EventPayload::Account(upstream),
+            })))
+        }
+        TYPE_SYNC => {
+            let Some(raw) = p.sync else {
+                return Ok(None);
+            };
+            let (Ok(did), Ok(time_us), Ok(upstream)) = (
+                Did::try_from(p.did.as_ref()),
+                rfc3339_to_micros(p.time.as_ref()),
+                serde_json::from_str::<SyncSubscribeReposSync>(raw.get()),
+            ) else {
+                return Ok(None);
+            };
+            Ok(Some(LiveFrame::Event(Event {
+                seq: p.seq as u64,
+                did,
+                time_us,
+                payload: EventPayload::Sync(upstream),
+            })))
+        }
+        _ => Ok(None),
+    }
+}
+
+#[cold]
+fn parse_live_frame_slow(bytes: &[u8]) -> Result<Option<LiveFrame>> {
     let value: Value =
         serde_json::from_slice(bytes).map_err(|_| Error::InvalidFrame("frame is not JSON"))?;
     // Targeted second pass: capture the record's raw text (if any) so duplicate

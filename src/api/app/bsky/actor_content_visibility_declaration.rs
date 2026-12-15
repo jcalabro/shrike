@@ -30,7 +30,7 @@ fn default_type_actorcontentvisibilitydeclaration() -> String {
 
 impl ActorContentVisibilityDeclaration {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(88);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -88,28 +88,30 @@ impl ActorContentVisibilityDeclaration {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x65\x24\x74\x79\x70\x65", |decoder| {
+            field_type = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x78\x22\x68\x69\x64\x65\x46\x72\x6f\x6d\x41\x6c\x67\x6f\x72\x69\x74\x68\x6d\x69\x63\x52\x65\x63\x6f\x6d\x6d\x65\x6e\x64\x61\x74\x69\x6f\x6e\x73", |decoder| {
+            field_hide_from_algorithmic_recommendations = Some(decoder.bool()?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "$type" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_type = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"$type" => {
+                    field_type = Some(decoder.text()?.to_owned());
                 }
-                "hideFromAlgorithmicRecommendations" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_hide_from_algorithmic_recommendations = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                b"hideFromAlgorithmicRecommendations" => {
+                    field_hide_from_algorithmic_recommendations = Some(decoder.bool()?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -230,12 +232,7 @@ impl<'a> ActorContentVisibilityDeclarationCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x78\x22\x68\x69\x64\x65\x46\x72\x6f\x6d\x41\x6c\x67\x6f\x72\x69\x74\x68\x6d\x69\x63\x52\x65\x63\x6f\x6d\x6d\x65\x6e\x64\x61\x74\x69\x6f\x6e\x73", |decoder| {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_hide_from_algorithmic_recommendations = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_hide_from_algorithmic_recommendations = Some(decoder.bool()?);
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
@@ -244,19 +241,12 @@ impl<'a> ActorContentVisibilityDeclarationCborView<'a> {
                     field_type = Some(decoder.text()?);
                 }
                 b"hideFromAlgorithmicRecommendations" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_hide_from_algorithmic_recommendations = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_hide_from_algorithmic_recommendations = Some(decoder.bool()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

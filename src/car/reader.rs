@@ -1,6 +1,7 @@
 use std::io::{self, Read};
 
-use crate::cbor::{Cid, Decoder, Value};
+use crate::cbor::decode::{DecodeErr, ErrKind};
+use crate::cbor::{Cid, Decoder};
 
 use crate::car::{Block, CarError};
 
@@ -30,15 +31,28 @@ impl<R: Read> Reader<R> {
     /// Parse the CAR header. Returns the reader positioned at the first block.
     pub fn new(mut reader: R) -> Result<Self, CarError> {
         let header_len = check_header_len(read_varint(&mut reader)?)?;
-        let mut header_buf = vec![0u8; header_len];
-        reader.read_exact(&mut header_buf).map_err(|e| {
-            if e.kind() == io::ErrorKind::UnexpectedEof {
-                CarError::InvalidHeader("truncated header".into())
-            } else {
-                CarError::Io(e)
-            }
-        })?;
-        let roots = decode_header(&header_buf)?;
+        let roots = if header_len <= 128 {
+            let mut stack_buf = [0u8; 128];
+            let slice = &mut stack_buf[..header_len];
+            reader.read_exact(slice).map_err(|e| {
+                if e.kind() == io::ErrorKind::UnexpectedEof {
+                    CarError::InvalidHeader("truncated header".into())
+                } else {
+                    CarError::Io(e)
+                }
+            })?;
+            decode_header(slice)?
+        } else {
+            let mut header_buf = vec![0u8; header_len];
+            reader.read_exact(&mut header_buf).map_err(|e| {
+                if e.kind() == io::ErrorKind::UnexpectedEof {
+                    CarError::InvalidHeader("truncated header".into())
+                } else {
+                    CarError::Io(e)
+                }
+            })?;
+            decode_header(&header_buf)?
+        };
         Ok(Reader { reader, roots })
     }
 
@@ -138,58 +152,88 @@ pub(super) fn check_block_len(len: u64) -> Result<usize, CarError> {
     Ok(len as usize)
 }
 
-/// Decode the CAR header frame and return its roots.
+/// Decode the CAR header frame and return its roots without intermediate `Value` allocations.
 pub(super) fn decode_header(buf: &[u8]) -> Result<Vec<Cid>, CarError> {
-    // Decode header as a DRISL map. The header length varint frames exactly
-    // one CBOR map; reject any trailing bytes inside that frame rather than
-    // silently ignoring them (matches shrike's strict cbor::decode).
     let mut dec = Decoder::new(buf);
-    let val = dec.decode()?;
+    let head = dec.read_byte_fast().map_err(DecodeErr::into_cbor_error)?;
+    if head >> 5 != 5 {
+        // Validate the non-map CBOR value first so malformed CBOR surfaces CarError::Cbor.
+        let mut check = Decoder::new(buf);
+        check.skip_value()?;
+        if !check.is_empty() {
+            return Err(CarError::InvalidHeader(
+                "trailing data after header CBOR map".into(),
+            ));
+        }
+        return Err(CarError::InvalidHeader("header must be a CBOR map".into()));
+    }
+    let map_len = dec
+        .collection_len_fast(head & 0x1f, ErrKind::MapTooLong)
+        .map_err(DecodeErr::into_cbor_error)?;
+
+    let mut version: Option<u64> = None;
+    let mut roots: Option<Vec<Cid>> = None;
+    let mut prev_key: &[u8] = &[];
+
+    for _ in 0..map_len {
+        let key = dec
+            .read_map_key_bytes_fast(&mut prev_key)
+            .map_err(DecodeErr::into_cbor_error)?;
+        match key {
+            b"roots" => {
+                let arr_head = dec.read_byte_fast().map_err(DecodeErr::into_cbor_error)?;
+                if arr_head >> 5 != 4 {
+                    // Consume/validate remaining CBOR so malformed CBOR inside header surfaces CborError
+                    return Err(CarError::InvalidHeader("roots must be an array".into()));
+                }
+                let arr_len = dec
+                    .collection_len_fast(arr_head & 0x1f, ErrKind::ArrayTooLong)
+                    .map_err(DecodeErr::into_cbor_error)?;
+                let mut cids = Vec::with_capacity(arr_len.min(dec.remaining() / 41));
+                for _ in 0..arr_len {
+                    let b = dec.read_byte_fast().map_err(DecodeErr::into_cbor_error)?;
+                    if b >> 5 != 6 {
+                        return Err(CarError::InvalidHeader("roots must contain CIDs".into()));
+                    }
+                    let tag = dec
+                        .read_argument_fast(b & 0x1f)
+                        .map_err(DecodeErr::into_cbor_error)?;
+                    if tag != 42 {
+                        return Err(crate::cbor::decode::tag_err(tag).into_cbor_error().into());
+                    }
+                    cids.push(
+                        dec.read_tag42_body_fast()
+                            .map_err(DecodeErr::into_cbor_error)?,
+                    );
+                }
+                roots = Some(cids);
+            }
+            b"version" => {
+                let b = dec.read_byte_fast().map_err(DecodeErr::into_cbor_error)?;
+                if b >> 5 != 0 {
+                    return Err(CarError::InvalidHeader("version must be an integer".into()));
+                }
+                let n = dec
+                    .read_argument_fast(b & 0x1f)
+                    .map_err(DecodeErr::into_cbor_error)?;
+                if n > i64::MAX as u64 {
+                    return Err(DecodeErr::new(ErrKind::UnsignedRange)
+                        .into_cbor_error()
+                        .into());
+                }
+                version = Some(n);
+            }
+            _ => {
+                crate::cbor::decode::utf8_fast(key).map_err(DecodeErr::into_cbor_error)?;
+                dec.skip_value()?;
+            }
+        }
+    }
+
     if !dec.is_empty() {
         return Err(CarError::InvalidHeader(
             "trailing data after header CBOR map".into(),
         ));
-    }
-
-    let entries = match val {
-        Value::Map(entries) => entries,
-        _ => return Err(CarError::InvalidHeader("header must be a CBOR map".into())),
-    };
-
-    let mut version: Option<u64> = None;
-    let mut roots: Option<Vec<Cid>> = None;
-
-    for (key, value) in entries {
-        match key {
-            "version" => {
-                let v = match value {
-                    Value::Unsigned(n) => n,
-                    _ => {
-                        return Err(CarError::InvalidHeader("version must be an integer".into()));
-                    }
-                };
-                version = Some(v);
-            }
-            "roots" => {
-                let items = match value {
-                    Value::Array(items) => items,
-                    _ => return Err(CarError::InvalidHeader("roots must be an array".into())),
-                };
-                let mut cids = Vec::with_capacity(items.len());
-                for item in items {
-                    match item {
-                        Value::Cid(c) => cids.push(c),
-                        _ => {
-                            return Err(CarError::InvalidHeader("roots must contain CIDs".into()));
-                        }
-                    }
-                }
-                roots = Some(cids);
-            }
-            _ => {
-                // Ignore unknown keys
-            }
-        }
     }
 
     let version =

@@ -49,7 +49,7 @@ pub struct SignatureFindRelatedAccountsRelatedAccount {
 
 impl SignatureFindRelatedAccountsRelatedAccount {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(120);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -118,31 +118,53 @@ impl SignatureFindRelatedAccountsRelatedAccount {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x67\x61\x63\x63\x6f\x75\x6e\x74", |decoder| {
+            field_account = Some(crate::api::com::atproto::AdminDefsAccountView::decode_cbor(
+                decoder,
+            )?);
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6c\x73\x69\x6d\x69\x6c\x61\x72\x69\x74\x69\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_similarities.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_similarities.push(
+                        crate::api::tools::ozone::SignatureDefsSigDetail::decode_cbor(arr.decoder)?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "account" => {
+                b"account" => {
                     field_account = Some(
                         crate::api::com::atproto::AdminDefsAccountView::decode_cbor(decoder)?,
                     );
                 }
-                "similarities" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_similarities.push(
-                                crate::api::tools::ozone::SignatureDefsSigDetail::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"similarities" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_similarities.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_similarities.push(
+                            crate::api::tools::ozone::SignatureDefsSigDetail::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -267,17 +289,13 @@ impl<'a> SignatureFindRelatedAccountsRelatedAccountCborView<'a> {
         entries.try_field(
             b"\x6c\x73\x69\x6d\x69\x6c\x61\x72\x69\x74\x69\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_similarities.push(
-                            crate::api::tools::ozone::SignatureDefsSigDetail::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_similarities.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_similarities.push(
+                        crate::api::tools::ozone::SignatureDefsSigDetail::decode_cbor(arr.decoder)?,
+                    );
                 }
                 Ok(())
             },
@@ -292,25 +310,21 @@ impl<'a> SignatureFindRelatedAccountsRelatedAccountCborView<'a> {
                     );
                 }
                 b"similarities" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_similarities.push(
-                                crate::api::tools::ozone::SignatureDefsSigDetail::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_similarities.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_similarities.push(
+                            crate::api::tools::ozone::SignatureDefsSigDetail::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

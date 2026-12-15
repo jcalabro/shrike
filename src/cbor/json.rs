@@ -518,14 +518,30 @@ fn special_member(key: &[u8], s: &str) -> Result<Option<Special>, CborError> {
 
 /// [`json_slice_to_drisl`] without a `Value`, or `None` if it fails or needs
 /// one.
+#[inline]
 fn encode_json(json: &[u8], integers: Integers) -> Option<Vec<u8>> {
     // Checking all the UTF-8 at once is faster than string by string.
     let text = std::str::from_utf8(json).ok()?;
+    encode_json_str::<false>(text, integers)
+}
+
+/// Single-pass JSON-str to canonical DRISL converter that ALSO rejects duplicate
+/// object keys anywhere in the JSON text (returning `None` on duplicate keys or
+/// data-model errors so the caller can surface exact diagnostics).
+#[cfg(feature = "jetstream")]
+#[inline]
+pub(crate) fn encode_json_str_no_dup(text: &str, integers: Integers) -> Option<Vec<u8>> {
+    encode_json_str::<true>(text, integers)
+}
+
+#[inline]
+fn encode_json_str<const REJECT_DUPS: bool>(text: &str, integers: Integers) -> Option<Vec<u8>> {
     let mut writer = DrislWriter {
-        out: Vec::with_capacity(json.len()),
-        members: Vec::with_capacity(16),
-        scratch: Vec::with_capacity(json.len()),
+        out: Vec::with_capacity(text.len()),
+        members: Vec::new(),
+        scratch: Vec::with_capacity(text.len()),
         integers,
+        reject_dups: REJECT_DUPS,
     };
     let mut de = serde_json::Deserializer::from_str(text);
     let kind = ValueSeed(&mut writer).deserialize(&mut de).ok()?;
@@ -569,6 +585,7 @@ struct DrislWriter {
     /// An object's members while they are written back in order.
     scratch: Vec<u8>,
     integers: Integers,
+    reject_dups: bool,
 }
 
 impl DrislWriter {
@@ -629,6 +646,7 @@ impl DrislWriter {
             out,
             members,
             scratch,
+            reject_dups,
             ..
         } = self;
         let key = |m: &Member| &out[m.key..m.value];
@@ -639,6 +657,9 @@ impl DrislWriter {
             members[base..].sort_by(|a, b| drisl_key_cmp(key(a), key(b)));
         }
         if !in_order && members[base..].windows(2).any(|p| key(&p[0]) == key(&p[1])) {
+            if *reject_dups {
+                return Encoded::Invalid;
+            }
             // The sort is stable, so the last of equal keys is the latest.
             let mut kept = base;
             for i in base..members.len() {
@@ -694,8 +715,12 @@ impl DrislWriter {
 
 /// [`cbor_key_cmp`] over UTF-8: a longer key never has a shorter head, so
 /// encoded keys sort by length, then bytewise.
+#[inline]
 fn drisl_key_cmp(a: &[u8], b: &[u8]) -> Ordering {
-    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+    a.len()
+        .cmp(&b.len())
+        .then_with(|| a.first().cmp(&b.first()))
+        .then_with(|| a.cmp(b))
 }
 
 /// Encodes any JSON value, as `serde_json`'s `Value` would parse it.
@@ -812,6 +837,12 @@ impl<'de> Visitor<'de> for KeySeed<'_> {
 
 /// `Ok(None)` if `s` is not a CID string, so the map stays plain.
 fn parse_link(s: &str) -> Result<Option<Cid>, CborError> {
+    if s.len() == 59
+        && s.as_bytes()[0] == b'b'
+        && let Ok(cid) = s.parse::<Cid>()
+    {
+        return Ok(Some(cid));
+    }
     if s.len() > MAX_LINK_LEN {
         return Ok(None);
     }
@@ -1648,6 +1679,19 @@ mod tests {
 
         fn text(s: &str) -> Vec<u8> {
             encode_value(&Value::Text(s)).unwrap()
+        }
+
+        #[test]
+        fn damaged_oversized_array_reports_malformed_element_before_eof() {
+            // Regression test: an array claiming more elements than remaining
+            // bytes (0x99 0x3b 0x0f = 15,119 items) whose first element is
+            // malformed (0x7c = reserved additional info 28) must report the
+            // element error rather than pre-empting with unexpected EOF,
+            // matching `decode_shallow` / `drisl_to_json_bytes`.
+            assert_same(&[
+                0x82, 0x1b, 0x00, 0x24, 0xf5, 0x50, 0x5b, 0xed, 0x9f, 0x92, 0x99, 0x3b, 0x0f, 0x7c,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ]);
         }
 
         /// Every ASCII byte at every position of strings up to 24 bytes, which

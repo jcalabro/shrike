@@ -111,7 +111,7 @@ impl<'de> serde::Deserialize<'de> for SpaceUpdateSpaceInputPolicyUnion {
 
 impl SpaceUpdateSpaceInputPolicyUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -144,56 +144,41 @@ impl SpaceUpdateSpaceInputPolicyUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "com.atproto.personalspace.policy" | "com.atproto.personalspace.policy#main" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::com::atproto::PersonalspacePolicy::decode_cbor(&mut dec)?;
+                let inner = crate::api::com::atproto::PersonalspacePolicy::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(SpaceUpdateSpaceInputPolicyUnion::PersonalspacePolicy(
                     Box::new(inner),
                 ))
             }
             "com.atproto.memberspace.policy" | "com.atproto.memberspace.policy#main" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::com::atproto::MemberspacePolicy::decode_cbor(&mut dec)?;
+                let inner =
+                    crate::api::com::atproto::MemberspacePolicy::decode_cbor(probe.into_decoder())?;
                 Ok(SpaceUpdateSpaceInputPolicyUnion::MemberspacePolicy(
                     Box::new(inner),
                 ))
             }
             "com.atproto.managedspace.policy" | "com.atproto.managedspace.policy#main" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::com::atproto::ManagedspacePolicy::decode_cbor(&mut dec)?;
+                let inner = crate::api::com::atproto::ManagedspacePolicy::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(SpaceUpdateSpaceInputPolicyUnion::ManagedspacePolicy(
                     Box::new(inner),
                 ))
             }
-            _ => Ok(SpaceUpdateSpaceInputPolicyUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(SpaceUpdateSpaceInputPolicyUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }

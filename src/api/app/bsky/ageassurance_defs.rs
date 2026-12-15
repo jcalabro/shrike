@@ -20,7 +20,7 @@ pub struct AgeassuranceDefsConfig {
 
 impl AgeassuranceDefsConfig {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(40);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -74,23 +74,33 @@ impl AgeassuranceDefsConfig {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x67\x72\x65\x67\x69\x6f\x6e\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_regions.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_regions.push(AgeassuranceDefsConfigRegion::decode_cbor(arr.decoder)?);
+            }
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "regions" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_regions
-                                .push(AgeassuranceDefsConfigRegion::from_cbor_value(item)?);
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"regions" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_regions.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_regions.push(AgeassuranceDefsConfigRegion::decode_cbor(arr.decoder)?);
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -185,35 +195,28 @@ impl<'a> AgeassuranceDefsConfigCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x67\x72\x65\x67\x69\x6f\x6e\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_regions.push(AgeassuranceDefsConfigRegion::from_cbor_value(item)?);
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_regions.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_regions.push(AgeassuranceDefsConfigRegion::decode_cbor(arr.decoder)?);
             }
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"regions" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_regions
-                                .push(AgeassuranceDefsConfigRegion::from_cbor_value(item)?);
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_regions.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_regions.push(AgeassuranceDefsConfigRegion::decode_cbor(arr.decoder)?);
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -406,7 +409,7 @@ impl<'de> serde::Deserialize<'de> for AgeassuranceDefsConfigRegionRulesUnion {
 
 impl AgeassuranceDefsConfigRegionRulesUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -441,31 +444,11 @@ impl AgeassuranceDefsConfigRegionRulesUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "app.bsky.ageassurance.defs#configRegionRuleDefault" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = AgeassuranceDefsConfigRegionRuleDefault::decode_cbor(&mut dec)?;
+                let inner =
+                    AgeassuranceDefsConfigRegionRuleDefault::decode_cbor(probe.into_decoder())?;
                 Ok(
                     AgeassuranceDefsConfigRegionRulesUnion::AgeassuranceDefsConfigRegionRuleDefault(
                         Box::new(inner),
@@ -473,55 +456,58 @@ impl AgeassuranceDefsConfigRegionRulesUnion {
                 )
             }
             "app.bsky.ageassurance.defs#configRegionRuleIfDeclaredOverAge" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    AgeassuranceDefsConfigRegionRuleIfDeclaredOverAge::decode_cbor(&mut dec)?;
+                let inner = AgeassuranceDefsConfigRegionRuleIfDeclaredOverAge::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(AgeassuranceDefsConfigRegionRulesUnion::AgeassuranceDefsConfigRegionRuleIfDeclaredOverAge(Box::new(inner)))
             }
             "app.bsky.ageassurance.defs#configRegionRuleIfDeclaredUnderAge" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    AgeassuranceDefsConfigRegionRuleIfDeclaredUnderAge::decode_cbor(&mut dec)?;
+                let inner = AgeassuranceDefsConfigRegionRuleIfDeclaredUnderAge::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(AgeassuranceDefsConfigRegionRulesUnion::AgeassuranceDefsConfigRegionRuleIfDeclaredUnderAge(Box::new(inner)))
             }
             "app.bsky.ageassurance.defs#configRegionRuleIfAssuredOverAge" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    AgeassuranceDefsConfigRegionRuleIfAssuredOverAge::decode_cbor(&mut dec)?;
+                let inner = AgeassuranceDefsConfigRegionRuleIfAssuredOverAge::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(AgeassuranceDefsConfigRegionRulesUnion::AgeassuranceDefsConfigRegionRuleIfAssuredOverAge(Box::new(inner)))
             }
             "app.bsky.ageassurance.defs#configRegionRuleIfAssuredUnderAge" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    AgeassuranceDefsConfigRegionRuleIfAssuredUnderAge::decode_cbor(&mut dec)?;
+                let inner = AgeassuranceDefsConfigRegionRuleIfAssuredUnderAge::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(AgeassuranceDefsConfigRegionRulesUnion::AgeassuranceDefsConfigRegionRuleIfAssuredUnderAge(Box::new(inner)))
             }
             "app.bsky.ageassurance.defs#configRegionRuleIfAccountNewerThan" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    AgeassuranceDefsConfigRegionRuleIfAccountNewerThan::decode_cbor(&mut dec)?;
+                let inner = AgeassuranceDefsConfigRegionRuleIfAccountNewerThan::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(AgeassuranceDefsConfigRegionRulesUnion::AgeassuranceDefsConfigRegionRuleIfAccountNewerThan(Box::new(inner)))
             }
             "app.bsky.ageassurance.defs#configRegionRuleIfAccountOlderThan" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    AgeassuranceDefsConfigRegionRuleIfAccountOlderThan::decode_cbor(&mut dec)?;
+                let inner = AgeassuranceDefsConfigRegionRuleIfAccountOlderThan::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(AgeassuranceDefsConfigRegionRulesUnion::AgeassuranceDefsConfigRegionRuleIfAccountOlderThan(Box::new(inner)))
             }
-            _ => Ok(AgeassuranceDefsConfigRegionRulesUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(AgeassuranceDefsConfigRegionRulesUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl AgeassuranceDefsConfigRegion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(126);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -650,94 +636,98 @@ impl AgeassuranceDefsConfigRegion {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x65\x72\x75\x6c\x65\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_rules.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_rules.push(AgeassuranceDefsConfigRegionRulesUnion::decode_cbor(
+                    arr.decoder,
+                )?);
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x70\x6c\x61\x74\x66\x6f\x72\x6d\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_platforms.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_platforms.push(arr.decoder.text()?.to_owned());
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x72\x65\x67\x69\x6f\x6e\x43\x6f\x64\x65", |decoder| {
+            field_region_code = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x63\x6f\x75\x6e\x74\x72\x79\x43\x6f\x64\x65",
+            |decoder| {
+                field_country_code = Some(decoder.text()?.to_owned());
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6c\x6d\x69\x6e\x41\x63\x63\x65\x73\x73\x41\x67\x65",
+            |decoder| {
+                field_min_access_age = Some(decoder.i64()?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(b"\x78\x1d\x61\x64\x64\x69\x74\x69\x6f\x6e\x61\x6c\x56\x65\x72\x69\x66\x69\x63\x61\x74\x69\x6f\x6e\x4d\x65\x74\x68\x6f\x64\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_additional_verification_methods.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_additional_verification_methods.push(arr.decoder.text()?.to_owned());
+            }
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rules" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            let raw = crate::cbor::encode_value(&item)?;
-                            let mut dec = crate::cbor::Decoder::new(&raw);
-                            field_rules.push(AgeassuranceDefsConfigRegionRulesUnion::decode_cbor(
-                                &mut dec,
-                            )?);
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"rules" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_rules.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_rules.push(AgeassuranceDefsConfigRegionRulesUnion::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
-                "platforms" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_platforms.push(s.to_string());
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor(
-                                    "expected text in array".into(),
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"platforms" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_platforms.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_platforms.push(arr.decoder.text()?.to_owned());
                     }
                 }
-                "regionCode" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_region_code = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"regionCode" => {
+                    field_region_code = Some(decoder.text()?.to_owned());
                 }
-                "countryCode" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_country_code = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"countryCode" => {
+                    field_country_code = Some(decoder.text()?.to_owned());
                 }
-                "minAccessAge" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_min_access_age = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_min_access_age = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"minAccessAge" => {
+                    field_min_access_age = Some(decoder.i64()?);
                 }
-                "additionalVerificationMethods" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_additional_verification_methods.push(s.to_string());
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor(
-                                    "expected text in array".into(),
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"additionalVerificationMethods" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_additional_verification_methods.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_additional_verification_methods.push(arr.decoder.text()?.to_owned());
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -932,34 +922,22 @@ impl<'a> AgeassuranceDefsConfigRegionCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x65\x72\x75\x6c\x65\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    let raw = crate::cbor::encode_value(&item)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_rules.push(AgeassuranceDefsConfigRegionRulesUnion::decode_cbor(
-                        &mut dec,
-                    )?);
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_rules.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_rules.push(AgeassuranceDefsConfigRegionRulesUnion::decode_cbor(
+                    arr.decoder,
+                )?);
             }
             Ok(())
         })?;
         entries.try_field(b"\x69\x70\x6c\x61\x74\x66\x6f\x72\x6d\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    if let crate::cbor::Value::Text(s) = item {
-                        field_platforms.push(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected text in array".into(),
-                        ));
-                    }
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_platforms.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_platforms.push(arr.decoder.text()?.to_owned());
             }
             Ok(())
         })?;
@@ -977,70 +955,37 @@ impl<'a> AgeassuranceDefsConfigRegionCborView<'a> {
         entries.try_field(
             b"\x6c\x6d\x69\x6e\x41\x63\x63\x65\x73\x73\x41\x67\x65",
             |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_min_access_age = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_min_access_age = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
+                field_min_access_age = Some(decoder.i64()?);
                 Ok(())
             },
         )?;
         entries.try_field(b"\x78\x1d\x61\x64\x64\x69\x74\x69\x6f\x6e\x61\x6c\x56\x65\x72\x69\x66\x69\x63\x61\x74\x69\x6f\x6e\x4d\x65\x74\x68\x6f\x64\x73", |decoder| {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_additional_verification_methods.push(s.to_string());
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor("expected text in array".into()));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_additional_verification_methods.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_additional_verification_methods.push(arr.decoder.text()?.to_owned());
                     }
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"rules" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            let raw = crate::cbor::encode_value(&item)?;
-                            let mut dec = crate::cbor::Decoder::new(&raw);
-                            field_rules.push(AgeassuranceDefsConfigRegionRulesUnion::decode_cbor(
-                                &mut dec,
-                            )?);
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_rules.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_rules.push(AgeassuranceDefsConfigRegionRulesUnion::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
                 b"platforms" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_platforms.push(s.to_string());
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor(
-                                    "expected text in array".into(),
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_platforms.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_platforms.push(arr.decoder.text()?.to_owned());
                     }
                 }
                 b"regionCode" => {
@@ -1050,47 +995,20 @@ impl<'a> AgeassuranceDefsConfigRegionCborView<'a> {
                     field_country_code = Some(decoder.text()?);
                 }
                 b"minAccessAge" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_min_access_age = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_min_access_age = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_min_access_age = Some(decoder.i64()?);
                 }
                 b"additionalVerificationMethods" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_additional_verification_methods.push(s.to_string());
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor(
-                                    "expected text in array".into(),
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_additional_verification_methods.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_additional_verification_methods.push(arr.decoder.text()?.to_owned());
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -1131,7 +1049,7 @@ pub struct AgeassuranceDefsConfigRegionRuleDefault {
 
 impl AgeassuranceDefsConfigRegionRuleDefault {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(51);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1178,20 +1096,23 @@ impl AgeassuranceDefsConfigRegionRuleDefault {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x66\x61\x63\x63\x65\x73\x73", |decoder| {
+            field_access = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "access" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_access = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"access" => {
+                    field_access = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1298,11 +1219,9 @@ impl<'a> AgeassuranceDefsConfigRegionRuleDefaultCborView<'a> {
                     field_access = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -1338,7 +1257,7 @@ pub struct AgeassuranceDefsConfigRegionRuleIfAccountNewerThan {
 
 impl AgeassuranceDefsConfigRegionRuleIfAccountNewerThan {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(82);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1393,31 +1312,36 @@ impl AgeassuranceDefsConfigRegionRuleIfAccountNewerThan {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x64\x61\x74\x65", |decoder| {
+            field_date = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x61\x63\x63\x65\x73\x73", |decoder| {
+            field_access = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "date" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_date = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"date" => {
+                    field_date = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "access" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_access = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"access" => {
+                    field_access = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1557,11 +1481,9 @@ impl<'a> AgeassuranceDefsConfigRegionRuleIfAccountNewerThanCborView<'a> {
                     field_access = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -1600,7 +1522,7 @@ pub struct AgeassuranceDefsConfigRegionRuleIfAccountOlderThan {
 
 impl AgeassuranceDefsConfigRegionRuleIfAccountOlderThan {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(82);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1655,31 +1577,36 @@ impl AgeassuranceDefsConfigRegionRuleIfAccountOlderThan {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x64\x61\x74\x65", |decoder| {
+            field_date = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x61\x63\x63\x65\x73\x73", |decoder| {
+            field_access = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "date" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_date = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"date" => {
+                    field_date = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "access" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_access = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"access" => {
+                    field_access = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1819,11 +1746,9 @@ impl<'a> AgeassuranceDefsConfigRegionRuleIfAccountOlderThanCborView<'a> {
                     field_access = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -1862,7 +1787,7 @@ pub struct AgeassuranceDefsConfigRegionRuleIfAssuredOverAge {
 
 impl AgeassuranceDefsConfigRegionRuleIfAssuredOverAge {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(58);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1917,40 +1842,30 @@ impl AgeassuranceDefsConfigRegionRuleIfAssuredOverAge {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x61\x67\x65", |decoder| {
+            field_age = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x61\x63\x63\x65\x73\x73", |decoder| {
+            field_access = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "age" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_age = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_age = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"age" => {
+                    field_age = Some(decoder.i64()?);
                 }
-                "access" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_access = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"access" => {
+                    field_access = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -2073,22 +1988,7 @@ impl<'a> AgeassuranceDefsConfigRegionRuleIfAssuredOverAgeCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x63\x61\x67\x65", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_age = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_age = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_age = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x61\x63\x63\x65\x73\x73", |decoder| {
@@ -2098,34 +1998,15 @@ impl<'a> AgeassuranceDefsConfigRegionRuleIfAssuredOverAgeCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"age" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_age = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_age = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_age = Some(decoder.i64()?);
                 }
                 b"access" => {
                     field_access = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -2164,7 +2045,7 @@ pub struct AgeassuranceDefsConfigRegionRuleIfAssuredUnderAge {
 
 impl AgeassuranceDefsConfigRegionRuleIfAssuredUnderAge {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(58);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -2219,40 +2100,30 @@ impl AgeassuranceDefsConfigRegionRuleIfAssuredUnderAge {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x61\x67\x65", |decoder| {
+            field_age = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x61\x63\x63\x65\x73\x73", |decoder| {
+            field_access = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "age" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_age = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_age = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"age" => {
+                    field_age = Some(decoder.i64()?);
                 }
-                "access" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_access = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"access" => {
+                    field_access = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -2375,22 +2246,7 @@ impl<'a> AgeassuranceDefsConfigRegionRuleIfAssuredUnderAgeCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x63\x61\x67\x65", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_age = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_age = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_age = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x61\x63\x63\x65\x73\x73", |decoder| {
@@ -2400,34 +2256,15 @@ impl<'a> AgeassuranceDefsConfigRegionRuleIfAssuredUnderAgeCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"age" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_age = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_age = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_age = Some(decoder.i64()?);
                 }
                 b"access" => {
                     field_access = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -2466,7 +2303,7 @@ pub struct AgeassuranceDefsConfigRegionRuleIfDeclaredOverAge {
 
 impl AgeassuranceDefsConfigRegionRuleIfDeclaredOverAge {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(58);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -2521,40 +2358,30 @@ impl AgeassuranceDefsConfigRegionRuleIfDeclaredOverAge {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x61\x67\x65", |decoder| {
+            field_age = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x61\x63\x63\x65\x73\x73", |decoder| {
+            field_access = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "age" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_age = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_age = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"age" => {
+                    field_age = Some(decoder.i64()?);
                 }
-                "access" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_access = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"access" => {
+                    field_access = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -2677,22 +2504,7 @@ impl<'a> AgeassuranceDefsConfigRegionRuleIfDeclaredOverAgeCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x63\x61\x67\x65", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_age = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_age = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_age = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x61\x63\x63\x65\x73\x73", |decoder| {
@@ -2702,34 +2514,15 @@ impl<'a> AgeassuranceDefsConfigRegionRuleIfDeclaredOverAgeCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"age" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_age = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_age = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_age = Some(decoder.i64()?);
                 }
                 b"access" => {
                     field_access = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -2768,7 +2561,7 @@ pub struct AgeassuranceDefsConfigRegionRuleIfDeclaredUnderAge {
 
 impl AgeassuranceDefsConfigRegionRuleIfDeclaredUnderAge {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(58);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -2823,40 +2616,30 @@ impl AgeassuranceDefsConfigRegionRuleIfDeclaredUnderAge {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x61\x67\x65", |decoder| {
+            field_age = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x61\x63\x63\x65\x73\x73", |decoder| {
+            field_access = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "age" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_age = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_age = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"age" => {
+                    field_age = Some(decoder.i64()?);
                 }
-                "access" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_access = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"access" => {
+                    field_access = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -2979,22 +2762,7 @@ impl<'a> AgeassuranceDefsConfigRegionRuleIfDeclaredUnderAgeCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x63\x61\x67\x65", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_age = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_age = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_age = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x61\x63\x63\x65\x73\x73", |decoder| {
@@ -3004,34 +2772,15 @@ impl<'a> AgeassuranceDefsConfigRegionRuleIfDeclaredUnderAgeCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"age" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_age = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_age = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_age = Some(decoder.i64()?);
                 }
                 b"access" => {
                     field_access = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -3095,7 +2844,7 @@ pub struct AgeassuranceDefsEvent {
 
 impl AgeassuranceDefsEvent {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(232);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -3276,103 +3025,102 @@ impl AgeassuranceDefsEvent {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x65\x65\x6d\x61\x69\x6c", |decoder| {
+            field_email = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x61\x63\x63\x65\x73\x73", |decoder| {
+            field_access = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x69\x6e\x69\x74\x49\x70", |decoder| {
+            field_init_ip = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x69\x6e\x69\x74\x55\x61", |decoder| {
+            field_init_ua = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x73\x74\x61\x74\x75\x73", |decoder| {
+            field_status = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x61\x74\x74\x65\x6d\x70\x74\x49\x64", |decoder| {
+            field_attempt_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x63\x72\x65\x61\x74\x65\x64\x41\x74", |decoder| {
+            field_created_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x63\x6f\x6d\x70\x6c\x65\x74\x65\x49\x70", |decoder| {
+            field_complete_ip = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x63\x6f\x6d\x70\x6c\x65\x74\x65\x55\x61", |decoder| {
+            field_complete_ua = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x72\x65\x67\x69\x6f\x6e\x43\x6f\x64\x65", |decoder| {
+            field_region_code = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x63\x6f\x75\x6e\x74\x72\x79\x43\x6f\x64\x65",
+            |decoder| {
+                field_country_code = Some(decoder.text()?.to_owned());
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "email" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_email = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"email" => {
+                    field_email = Some(decoder.text()?.to_owned());
                 }
-                "access" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_access = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"access" => {
+                    field_access = Some(decoder.text()?.to_owned());
                 }
-                "initIp" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_init_ip = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"initIp" => {
+                    field_init_ip = Some(decoder.text()?.to_owned());
                 }
-                "initUa" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_init_ua = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"initUa" => {
+                    field_init_ua = Some(decoder.text()?.to_owned());
                 }
-                "status" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_status = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"status" => {
+                    field_status = Some(decoder.text()?.to_owned());
                 }
-                "attemptId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_attempt_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"attemptId" => {
+                    field_attempt_id = Some(decoder.text()?.to_owned());
                 }
-                "createdAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_created_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"createdAt" => {
+                    field_created_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "completeIp" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_complete_ip = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"completeIp" => {
+                    field_complete_ip = Some(decoder.text()?.to_owned());
                 }
-                "completeUa" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_complete_ua = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"completeUa" => {
+                    field_complete_ua = Some(decoder.text()?.to_owned());
                 }
-                "regionCode" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_region_code = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"regionCode" => {
+                    field_region_code = Some(decoder.text()?.to_owned());
                 }
-                "countryCode" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_country_code = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"countryCode" => {
+                    field_country_code = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -3705,11 +3453,9 @@ impl<'a> AgeassuranceDefsEventCborView<'a> {
                     field_country_code = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -3765,7 +3511,7 @@ pub struct AgeassuranceDefsState {
 
 impl AgeassuranceDefsState {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(118);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -3837,39 +3583,46 @@ impl AgeassuranceDefsState {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x66\x61\x63\x63\x65\x73\x73", |decoder| {
+            field_access = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x73\x74\x61\x74\x75\x73", |decoder| {
+            field_status = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6f\x6c\x61\x73\x74\x49\x6e\x69\x74\x69\x61\x74\x65\x64\x41\x74",
+            |decoder| {
+                field_last_initiated_at = Some(
+                    crate::syntax::Datetime::try_from(decoder.text()?)
+                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                );
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "access" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_access = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"access" => {
+                    field_access = Some(decoder.text()?.to_owned());
                 }
-                "status" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_status = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"status" => {
+                    field_status = Some(decoder.text()?.to_owned());
                 }
-                "lastInitiatedAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_last_initiated_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"lastInitiatedAt" => {
+                    field_last_initiated_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -4033,11 +3786,9 @@ impl<'a> AgeassuranceDefsStateCborView<'a> {
                     );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -4077,7 +3828,7 @@ pub struct AgeassuranceDefsStateMetadata {
 
 impl AgeassuranceDefsStateMetadata {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(48);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -4133,23 +3884,32 @@ impl AgeassuranceDefsStateMetadata {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(
+            b"\x70\x61\x63\x63\x6f\x75\x6e\x74\x43\x72\x65\x61\x74\x65\x64\x41\x74",
+            |decoder| {
+                field_account_created_at = Some(
+                    crate::syntax::Datetime::try_from(decoder.text()?)
+                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                );
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "accountCreatedAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_account_created_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"accountCreatedAt" => {
+                    field_account_created_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -4265,11 +4025,9 @@ impl<'a> AgeassuranceDefsStateMetadataCborView<'a> {
                     );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

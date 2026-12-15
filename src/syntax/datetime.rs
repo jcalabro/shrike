@@ -2,8 +2,9 @@ use std::borrow::Borrow;
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Serialize, Serializer};
 
+use super::small_string::SmallString;
 use crate::syntax::SyntaxError;
 
 /// A validated AT Protocol datetime (RFC 3339 subset).
@@ -17,7 +18,7 @@ use crate::syntax::SyntaxError;
 /// Use `TryFrom<&str>` / `.parse()` for strict parsing, or
 /// [`Datetime::parse_lenient`] for compatibility with non-conforming inputs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Datetime(String);
+pub struct Datetime(SmallString<30>);
 
 impl Datetime {
     /// Strict parse: validates the full AT Protocol datetime rules.
@@ -85,27 +86,39 @@ impl Borrow<str> for Datetime {
 }
 
 impl Datetime {
-    pub(crate) fn validate(raw: &str) -> Result<(), SyntaxError> {
-        let err = |msg: &str| SyntaxError::InvalidDatetime(format!("{raw:?}: {msg}"));
+    #[inline]
+    pub(crate) fn check_bytes(b: &[u8]) -> bool {
+        !b.is_empty() && b.len() <= 64 && validate_datetime_bytes(b)
+    }
 
+    #[inline]
+    pub(crate) fn validate(raw: &str) -> Result<(), SyntaxError> {
+        if Self::check_bytes(raw.as_bytes()) {
+            return Ok(());
+        }
+        Err(Self::validate_slow(raw))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn validate_slow(raw: &str) -> SyntaxError {
+        let err = |msg: &str| SyntaxError::InvalidDatetime(format!("{raw:?}: {msg}"));
         if raw.is_empty() {
-            return Err(err("empty"));
+            return err("empty");
         }
         if raw.len() > 64 {
-            return Err(err("too long"));
+            return err("too long");
         }
-
-        validate_datetime_syntax(raw).map_err(|_| err("invalid datetime syntax"))?;
-
-        Ok(())
+        err("invalid datetime syntax")
     }
 }
 
 impl TryFrom<&str> for Datetime {
     type Error = SyntaxError;
+    #[inline]
     fn try_from(raw: &str) -> Result<Self, Self::Error> {
         Self::validate(raw)?;
-        Ok(Self(raw.to_owned()))
+        Ok(Self(SmallString::from(raw)))
     }
 }
 
@@ -118,12 +131,13 @@ impl<'a> DatetimeRef<'a> {
         self.0
     }
     pub fn to_owned(self) -> Datetime {
-        Datetime(self.0.to_owned())
+        Datetime(SmallString::from(self.0))
     }
 }
 
 impl<'a> TryFrom<&'a str> for DatetimeRef<'a> {
     type Error = SyntaxError;
+    #[inline]
     fn try_from(raw: &'a str) -> Result<Self, Self::Error> {
         Datetime::validate(raw)?;
         Ok(Self(raw))
@@ -133,6 +147,7 @@ impl<'a> TryFrom<&'a str> for DatetimeRef<'a> {
 impl FromStr for Datetime {
     type Err = SyntaxError;
 
+    #[inline]
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Datetime::try_from(s)
     }
@@ -144,101 +159,64 @@ impl Serialize for Datetime {
     }
 }
 
-impl<'de> Deserialize<'de> for Datetime {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        Datetime::try_from(s.as_str()).map_err(serde::de::Error::custom)
-    }
-}
+super::impl_str_deserialize!(Datetime, "an RFC 3339 AT Protocol datetime");
 
 // ---------------------------------------------------------------------------
 // Validation helpers
 // ---------------------------------------------------------------------------
 
 /// Validate the structural format: YYYY-MM-DDThh:mm:ss[.frac](Z|[+-]hh:mm)
-fn validate_datetime_syntax(raw: &str) -> Result<(), ()> {
-    let n = raw.len();
-    // Minimum: "0000-01-01T00:00:00Z" = 20 chars
+#[inline]
+fn validate_datetime_bytes(b: &[u8]) -> bool {
+    let n = b.len();
     if n < 20 {
-        return Err(());
+        return false;
     }
-
-    let b = raw.as_bytes();
-
-    // YYYY
-    if !b[0].is_ascii_digit()
-        || !b[1].is_ascii_digit()
-        || !b[2].is_ascii_digit()
-        || !b[3].is_ascii_digit()
+    if b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
+        return false;
+    }
+    let y0 = b[0].wrapping_sub(b'0');
+    let y1 = b[1].wrapping_sub(b'0');
+    let y2 = b[2].wrapping_sub(b'0');
+    let y3 = b[3].wrapping_sub(b'0');
+    let m0 = b[5].wrapping_sub(b'0');
+    let m1 = b[6].wrapping_sub(b'0');
+    let d0 = b[8].wrapping_sub(b'0');
+    let d1 = b[9].wrapping_sub(b'0');
+    let h0 = b[11].wrapping_sub(b'0');
+    let h1 = b[12].wrapping_sub(b'0');
+    let min0 = b[14].wrapping_sub(b'0');
+    let min1 = b[15].wrapping_sub(b'0');
+    let s0 = b[17].wrapping_sub(b'0');
+    let s1 = b[18].wrapping_sub(b'0');
+    if y0 > 9
+        || y1 > 9
+        || y2 > 9
+        || y3 > 9
+        || m0 > 9
+        || m1 > 9
+        || d0 > 9
+        || d1 > 9
+        || h0 > 9
+        || h1 > 9
+        || min0 > 9
+        || min1 > 9
+        || s0 > 9
+        || s1 > 9
     {
-        return Err(());
-    }
-    if b[4] != b'-' {
-        return Err(());
-    }
-    // MM
-    if !b[5].is_ascii_digit() || !b[6].is_ascii_digit() {
-        return Err(());
-    }
-    if b[7] != b'-' {
-        return Err(());
-    }
-    // DD
-    if !b[8].is_ascii_digit() || !b[9].is_ascii_digit() {
-        return Err(());
-    }
-    // T separator (must be uppercase)
-    if b[10] != b'T' {
-        return Err(());
-    }
-    // hh
-    if !b[11].is_ascii_digit() || !b[12].is_ascii_digit() {
-        return Err(());
-    }
-    if b[13] != b':' {
-        return Err(());
-    }
-    // mm
-    if !b[14].is_ascii_digit() || !b[15].is_ascii_digit() {
-        return Err(());
-    }
-    if b[16] != b':' {
-        return Err(());
-    }
-    // ss
-    if !b[17].is_ascii_digit() || !b[18].is_ascii_digit() {
-        return Err(());
+        return false;
     }
 
-    // Calendar range checks
-    let month = (b[5] - b'0') * 10 + (b[6] - b'0');
-    if !(1..=12).contains(&month) {
-        return Err(());
-    }
-    let day = (b[8] - b'0') * 10 + (b[9] - b'0');
-    if !(1..=31).contains(&day) {
-        return Err(());
-    }
-    let hour = (b[11] - b'0') * 10 + (b[12] - b'0');
-    if hour > 23 {
-        return Err(());
-    }
-    let minute = (b[14] - b'0') * 10 + (b[15] - b'0');
-    if minute > 59 {
-        return Err(());
-    }
-    let second = (b[17] - b'0') * 10 + (b[18] - b'0');
-    // 60 is allowed for leap seconds
-    if second > 60 {
-        return Err(());
+    let month = m0 * 10 + m1;
+    let day = d0 * 10 + d1;
+    let hour = h0 * 10 + h1;
+    let minute = min0 * 10 + min1;
+    let second = s0 * 10 + s1;
+    if month == 0 || month > 12 || day == 0 || day > 31 || hour > 23 || minute > 59 || second > 60 {
+        return false;
     }
 
     let mut i = 19usize;
-
-    // Optional fractional seconds: .[digits]. At least one digit is required;
-    // there is no separate cap on the number of fractional digits (the overall
-    // 64-character length bound applies), matching the interop corpus which
-    // accepts e.g. ".1235678912345".
     if i < n && b[i] == b'.' {
         i += 1;
         let frac_start = i;
@@ -246,56 +224,34 @@ fn validate_datetime_syntax(raw: &str) -> Result<(), ()> {
             i += 1;
         }
         if i == frac_start {
-            return Err(());
+            return false;
         }
     }
 
-    // Timezone: Z or [+-]hh:mm
     if i >= n {
-        return Err(());
+        return false;
     }
     match b[i] {
-        b'Z' => {
-            i += 1;
-        }
+        b'Z' => i + 1 == n,
         b'+' | b'-' => {
-            // Reject -00:00
-            if &raw[i..] == "-00:00" {
-                return Err(());
+            if i + 6 != n || &b[i..] == b"-00:00" {
+                return false;
             }
-            i += 1;
-            if i + 5 > n {
-                return Err(());
+            let tz = &b[i + 1..];
+            if tz[2] != b':'
+                || !tz[0].is_ascii_digit()
+                || !tz[1].is_ascii_digit()
+                || !tz[3].is_ascii_digit()
+                || !tz[4].is_ascii_digit()
+            {
+                return false;
             }
-            if !b[i].is_ascii_digit() || !b[i + 1].is_ascii_digit() {
-                return Err(());
-            }
-            if b[i + 2] != b':' {
-                return Err(());
-            }
-            if !b[i + 3].is_ascii_digit() || !b[i + 4].is_ascii_digit() {
-                return Err(());
-            }
-            // Bound the offset: hour 00-23, minute 00-59. The grammar only
-            // permits a real time-zone offset, not an arbitrary number.
-            let off_hour = (b[i] - b'0') * 10 + (b[i + 1] - b'0');
-            if off_hour > 23 {
-                return Err(());
-            }
-            let off_min = (b[i + 3] - b'0') * 10 + (b[i + 4] - b'0');
-            if off_min > 59 {
-                return Err(());
-            }
-            i += 5;
+            let off_hour = (tz[0] - b'0') * 10 + (tz[1] - b'0');
+            let off_min = (tz[3] - b'0') * 10 + (tz[4] - b'0');
+            off_hour <= 23 && off_min <= 59
         }
-        _ => return Err(()),
+        _ => false,
     }
-
-    if i != n {
-        return Err(());
-    }
-
-    Ok(())
 }
 
 fn has_timezone(s: &str) -> bool {

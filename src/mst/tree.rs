@@ -5,36 +5,136 @@ use crate::cbor::cid::CidMap;
 use crate::cbor::{Cid, Codec};
 
 use crate::mst::MstError;
-use crate::mst::block_store::{BlockSource, BlockStore, NoBlocks};
+#[cfg(test)]
+use crate::mst::block_store::NoBlocks;
+use crate::mst::block_store::{BlockSource, BlockStore};
 use crate::mst::height::height_for_key;
-use crate::mst::node::{self, EntryData, NodeData, decode_node_data, encode_node_data};
+use crate::mst::node::{
+    self, BorrowedEntry, BorrowedNode, NodeData, decode_node_borrowed, encode_node_data,
+};
+#[cfg(test)]
+use crate::mst::node::{EntryData, decode_node_data};
 
 /// How many levels below the root a node may load. Each level down a tree
 /// is one height lower and keys have heights 0 to 128, so no tree built by
 /// the MST rules is deeper; a deeper one could overflow the stack.
-const MAX_DEPTH: usize = 128;
+pub(crate) const MAX_DEPTH: usize = 128;
+
+/// Sentinel for a loaded childless node whose key height has not been computed yet.
+const HEIGHT_UNKNOWN: u8 = u8::MAX;
+
+/// Fast inline 8-byte-chunk lexicographic comparison avoiding PLT `memcmp` call overhead.
+#[inline(always)]
+fn fast_key_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let min_len = a.len().min(b.len());
+    let (aw, _) = a[..min_len].as_chunks::<8>();
+    let (bw, _) = b[..min_len].as_chunks::<8>();
+    for (&ca, &cb) in aw.iter().zip(bw.iter()) {
+        if ca != cb {
+            return u64::from_be_bytes(ca).cmp(&u64::from_be_bytes(cb));
+        }
+    }
+    let rem = min_len & 7;
+    if rem != 0 {
+        if min_len >= 8
+            && let (Ok(ta), Ok(tb)) = (
+                <[u8; 8]>::try_from(&a[min_len - 8..min_len]),
+                <[u8; 8]>::try_from(&b[min_len - 8..min_len]),
+            )
+        {
+            if ta != tb {
+                return u64::from_be_bytes(ta).cmp(&u64::from_be_bytes(tb));
+            }
+        } else {
+            let start = min_len - rem;
+            for (&xa, &xb) in a[start..min_len].iter().zip(b[start..min_len].iter()) {
+                if xa != xb {
+                    return xa.cmp(&xb);
+                }
+            }
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// Compact immutable string wrapper (`16 bytes` vs `String`'s `24 bytes`), saving
+/// 8 bytes per in-memory MST entry while providing `as_str()` and `Deref<Target = str>`.
+struct KeyStr(Box<str>);
+
+impl KeyStr {
+    #[inline(always)]
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for KeyStr {
+    type Target = str;
+    #[inline(always)]
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq<str> for KeyStr {
+    #[inline(always)]
+    fn eq(&self, other: &str) -> bool {
+        &*self.0 == other
+    }
+}
+
+impl PartialEq<&str> for KeyStr {
+    #[inline(always)]
+    fn eq(&self, other: &&str) -> bool {
+        &*self.0 == *other
+    }
+}
+
+impl PartialEq<String> for KeyStr {
+    #[inline(always)]
+    fn eq(&self, other: &String) -> bool {
+        &*self.0 == other.as_str()
+    }
+}
+
+impl PartialEq<KeyStr> for str {
+    #[inline(always)]
+    fn eq(&self, other: &KeyStr) -> bool {
+        self == &*other.0
+    }
+}
+
+impl PartialEq<KeyStr> for &str {
+    #[inline(always)]
+    fn eq(&self, other: &KeyStr) -> bool {
+        *self == &*other.0
+    }
+}
 
 /// Where a node sits in the tree: how many levels below the root, and the
 /// keys its position allows, those strictly between `lo` and `hi` (`None`
 /// is unbounded). A node loads only if its keys fit, so a loaded tree is
 /// in key order across nodes as well as within them.
 #[derive(Clone, Copy)]
-struct Place<'a> {
-    depth: usize,
-    lo: Option<&'a str>,
-    hi: Option<&'a str>,
+pub(crate) struct Place<'a> {
+    pub(crate) depth: usize,
+    pub(crate) lo: Option<&'a str>,
+    pub(crate) hi: Option<&'a str>,
 }
 
 impl Place<'_> {
-    const ROOT: Place<'static> = Place {
+    pub(crate) const ROOT: Place<'static> = Place {
         depth: 0,
         lo: None,
         hi: None,
     };
 
     /// Whether `key` is in the range this place allows.
-    fn admits(&self, key: &str) -> bool {
-        self.lo.is_none_or(|lo| lo < key) && self.hi.is_none_or(|hi| key < hi)
+    #[inline]
+    pub(crate) fn admits(&self, key: &str) -> bool {
+        self.lo.is_none_or(|lo| fast_key_cmp(lo, key).is_lt())
+            && self.hi.is_none_or(|hi| fast_key_cmp(key, hi).is_lt())
     }
 }
 
@@ -43,7 +143,7 @@ type Child<'n> = (Option<&'n mut Node>, Place<'n>);
 
 /// An in-memory MST entry: a key/value pair with optional right subtree.
 struct Entry {
-    key: String,
+    key: KeyStr,
     val: Cid,
     right: Option<Box<Node>>,
 }
@@ -269,13 +369,34 @@ impl DetachedTree {
         key: String,
         val: Cid,
     ) -> Result<Option<Cid>, MstError> {
+        match self.insert_checked(src, key, val, None)? {
+            Ok(prev) => Ok(prev),
+            Err(rejected) => Err(MstError::InvalidKey(rejected)),
+        }
+    }
+
+    /// Insert or update with an optional existence precondition (`Some(false)` for
+    /// create-only, `Some(true)` for update-only, `None` for unconditional upsert).
+    /// Returns `Ok(Err(key))` without mutating the tree if the precondition fails.
+    pub(crate) fn insert_checked(
+        &mut self,
+        src: &dyn BlockSource,
+        key: String,
+        val: Cid,
+        must_exist: Option<bool>,
+    ) -> Result<Result<Option<Cid>, String>, MstError> {
         self.check_usable()?;
         if !is_valid_key(&key) {
             return Err(MstError::InvalidKey(key));
         }
         let prev = self.load_key_path(src, &key, Visit::Lookup)?;
+        if let Some(expected) = must_exist
+            && prev.is_some() != expected
+        {
+            return Ok(Err(key));
+        }
         if prev == Some(val) {
-            return Ok(prev);
+            return Ok(Ok(prev));
         }
         if prev.is_some() {
             // An update leaves the tree's shape alone. Placing the key by
@@ -285,7 +406,7 @@ impl DetachedTree {
                 Some(root) => update_node(root, &key, val, &mut self.released),
                 None => Err(MstError::Internal("updated key is not in the tree".into())),
             };
-            return updated.map(|()| prev).map_err(|e| self.poison(e));
+            return updated.map(|()| Ok(prev)).map_err(|e| self.poison(e));
         }
         let height = height_for_key(&key);
         let root = self.root.take();
@@ -293,10 +414,16 @@ impl DetachedTree {
             // The tree stops being empty: the empty-tree node goes.
             self.released.extend(self.empty_root.take());
         }
-        match insert_node(root, key, val, height, &mut self.released) {
+        match insert_node(
+            root,
+            KeyStr(key.into_boxed_str()),
+            val,
+            height,
+            &mut self.released,
+        ) {
             Ok(root) => {
                 self.root = Some(root);
-                Ok(prev)
+                Ok(Ok(prev))
             }
             Err(e) => Err(self.poison(e)),
         }
@@ -434,7 +561,10 @@ impl DetachedTree {
                 return search_blocks(src, cid, key, at, path);
             }
             path.push(cid);
-            let i = match n.entries.binary_search_by(|e| e.key.as_str().cmp(key)) {
+            let i = match n
+                .entries
+                .binary_search_by(|e| fast_key_cmp(e.key.as_str(), key))
+            {
                 Ok(i) => return Ok(Some(n.entries[i].val)),
                 Err(i) => i,
             };
@@ -479,6 +609,34 @@ impl DetachedTree {
                 refs: &mut self.refs,
             };
             walk_node(&mut ld, root, &mut f, Place::ROOT)?;
+        }
+        Ok(())
+    }
+
+    /// Walk only entries belonging to `collection` (keys in `["{collection}/", "{collection}0")`),
+    /// pruning unrelated subtrees in `O(log N + K)` without loading their blocks.
+    pub(crate) fn walk_collection<F>(
+        &mut self,
+        src: &dyn BlockSource,
+        collection: &str,
+        mut f: F,
+    ) -> Result<(), MstError>
+    where
+        F: FnMut(&str, Cid) -> Result<(), MstError>,
+    {
+        self.check_usable()?;
+        if let Some(root) = self.root.as_deref_mut() {
+            let mut range_lo = String::with_capacity(collection.len() + 1);
+            range_lo.push_str(collection);
+            range_lo.push('/');
+            let mut range_hi = String::with_capacity(collection.len() + 1);
+            range_hi.push_str(collection);
+            range_hi.push('0'); // '/' (0x2F) + 1 == '0' (0x30)
+            let mut ld = Loader {
+                src,
+                refs: &mut self.refs,
+            };
+            walk_range_node(&mut ld, root, &range_lo, &range_hi, &mut f, Place::ROOT)?;
         }
         Ok(())
     }
@@ -542,7 +700,7 @@ impl DetachedTree {
     }
 
     /// Load every node an insert or remove (per `visit`) of `key` touches,
-    /// and return the key's current value.
+    /// and return the key's current value in a single pass.
     fn load_key_path(
         &mut self,
         src: &dyn BlockSource,
@@ -557,13 +715,11 @@ impl DetachedTree {
             refs: &mut self.refs,
         };
         let mut missing = Vec::new();
-        visit_key_path(&mut ld, root, key, visit, true, Place::ROOT, &mut missing)?;
+        let found = visit_key_path(&mut ld, root, key, visit, true, Place::ROOT, &mut missing)?;
         if let Some(cid) = missing.first() {
             return Err(MstError::BlockNotFound(cid.to_string()));
         }
-        // Everything on the path is loaded now, so the lookup reads nothing.
-        ld.src = &NoBlocks;
-        get_node(&mut ld, root, key, Place::ROOT)
+        Ok(found)
     }
 
     fn check_usable(&self) -> Result<(), MstError> {
@@ -611,11 +767,12 @@ impl Loader<'_> {
         let Some(data) = self.src.read_block(&cid)? else {
             return Ok(Some(cid));
         };
-        let nd = decode_node_data(&data)?;
+        let nd = decode_node_borrowed(&data)?;
+        let entries_slice = nd.entries.as_slice();
         let children = || {
             nd.left
                 .iter()
-                .chain(nd.entries.iter().filter_map(|e| e.right.as_ref()))
+                .chain(entries_slice.iter().filter_map(|e| e.right.as_ref()))
         };
         let mut linked = 0;
         let mut result = Ok(());
@@ -687,28 +844,33 @@ fn visit_key_path(
     top: bool,
     at: Place<'_>,
     missing: &mut Vec<Cid>,
-) -> Result<(), MstError> {
+) -> Result<Option<Cid>, MstError> {
     if let Some(cid) = ld.load(n, at)? {
         missing.push(cid);
-        return Ok(());
+        return Ok(None);
     }
-    match n.entries.binary_search_by(|e| e.key.as_str().cmp(key)) {
-        Ok(_) if visit == Visit::Lookup => {}
+    match n
+        .entries
+        .binary_search_by(|e| fast_key_cmp(e.key.as_str(), key))
+    {
+        Ok(i) if visit == Visit::Lookup => Ok(Some(n.entries[i].val)),
         Ok(i) => {
+            let val = n.entries[i].val;
             // Removing the root chain's only entry empties the node, so
             // the chain continues into what the merge leaves.
             let chain = top && n.entries.len() == 1;
             let (left, right) = neighbours(n, i, at);
             visit_merge(ld, left, right, chain, missing)?;
+            Ok(Some(val))
         }
         Err(i) => {
             let top = top && n.entries.is_empty();
             if let (Some(child), at) = child_at(n, i, at) {
-                visit_key_path(ld, child, key, visit, top, at, missing)?;
+                return visit_key_path(ld, child, key, visit, top, at, missing);
             }
+            Ok(None)
         }
     }
-    Ok(())
 }
 
 /// Load the nodes `merge_nodes` reads to merge `left` and `right`, the
@@ -850,7 +1012,7 @@ fn get_node<'n>(
         // not below `key` beats a binary search.
         let mut i = n.entries.len();
         for (j, e) in n.entries.iter().enumerate() {
-            match key.cmp(&e.key) {
+            match fast_key_cmp(key, &e.key) {
                 std::cmp::Ordering::Less => {
                     i = j;
                     break;
@@ -870,14 +1032,25 @@ fn get_node<'n>(
 // since the last flush: each node they change or drop adds its CID there
 // (see `Node::touch` and `Node::discard`).
 
+#[inline]
+fn ensure_height(n: &mut Node) -> u8 {
+    if n.height == HEIGHT_UNKNOWN {
+        n.height = match n.entries.first() {
+            Some(first) => height_for_key(&first.key),
+            None => 0,
+        };
+    }
+    n.height
+}
+
 fn insert_node(
     n: Option<Box<Node>>,
-    key: String,
+    key: KeyStr,
     val: Cid,
     height: u8,
     released: &mut Vec<Cid>,
 ) -> Result<Box<Node>, MstError> {
-    let Some(n) = n else {
+    let Some(mut n) = n else {
         return Ok(Box::new(Node::fresh(
             height,
             None,
@@ -890,15 +1063,15 @@ fn insert_node(
     };
 
     require_loaded(&n)?;
+    let n_height = ensure_height(&mut n);
 
-    if height > n.height {
+    if height > n_height {
         // Step up one level, wrapping the current node as a child.
-        let child_height = n.height;
-        let parent = Box::new(Node::fresh(child_height + 1, Some(n), Vec::new()));
+        let parent = Box::new(Node::fresh(n_height + 1, Some(n), Vec::new()));
         return insert_node(Some(parent), key, val, height, released);
     }
 
-    if height < n.height {
+    if height < n_height {
         return insert_below(n, key, val, height, released);
     }
 
@@ -911,7 +1084,10 @@ fn insert_node(
 fn update_node(n: &mut Node, key: &str, val: Cid, released: &mut Vec<Cid>) -> Result<(), MstError> {
     require_loaded(n)?;
     n.touch(released);
-    match n.entries.binary_search_by(|e| e.key.as_str().cmp(key)) {
+    match n
+        .entries
+        .binary_search_by(|e| fast_key_cmp(e.key.as_str(), key))
+    {
         Ok(i) => {
             n.entries[i].val = val;
             Ok(())
@@ -926,7 +1102,7 @@ fn update_node(n: &mut Node, key: &str, val: Cid, released: &mut Vec<Cid>) -> Re
 /// Insert a key into a subtree of `n` (key height < n.height).
 fn insert_below(
     mut n: Box<Node>,
-    key: String,
+    key: KeyStr,
     val: Cid,
     height: u8,
     released: &mut Vec<Cid>,
@@ -978,18 +1154,18 @@ fn insert_below(
 /// Insert a key at the same height level as `n`.
 fn insert_at_level(
     mut n: Box<Node>,
-    key: String,
+    key: KeyStr,
     val: Cid,
     released: &mut Vec<Cid>,
 ) -> Result<Box<Node>, MstError> {
     // Binary search for insertion point.
     let i = n
         .entries
-        .binary_search_by(|e| e.key.as_str().cmp(&key))
+        .binary_search_by(|e| fast_key_cmp(e.key.as_str(), &key))
         .unwrap_or_else(|x| x);
 
     // Check for update of existing key.
-    if i < n.entries.len() && n.entries[i].key == key {
+    if i < n.entries.len() && n.entries[i].key.as_str() == key.as_str() {
         n.entries[i].val = val;
         n.touch(released);
         return Ok(n);
@@ -1035,11 +1211,15 @@ fn split_node(
     };
 
     require_loaded(&n)?;
+    ensure_height(&mut n);
     // Every branch below changes `n` or replaces it.
     n.touch(released);
 
     // Binary search for split point: first entry with key >= key.
-    let split_idx = match n.entries.binary_search_by(|e| e.key.as_str().cmp(key)) {
+    let split_idx = match n
+        .entries
+        .binary_search_by(|e| fast_key_cmp(e.key.as_str(), key))
+    {
         Ok(i) => Some(i),
         Err(i) => {
             if i < n.entries.len() {
@@ -1121,6 +1301,7 @@ fn remove_node(
     released: &mut Vec<Cid>,
 ) -> Result<(Option<Box<Node>>, Option<Cid>), MstError> {
     require_loaded(&n)?;
+    ensure_height(&mut n);
 
     // Search for the key in entries.
     for i in 0..n.entries.len() {
@@ -1209,6 +1390,7 @@ fn merge_nodes(
 
     require_loaded(&left)?;
     require_loaded(&right)?;
+    ensure_height(&mut left);
 
     // Merge the rightmost child of left with the left child of right.
     let left_right_child = if let Some(last) = left.entries.last_mut() {
@@ -1319,6 +1501,51 @@ where
     Ok(())
 }
 
+/// Walk entries in `[range_lo, range_hi)` in sorted order, skipping any child
+/// subtree whose `(lo, hi)` bounds cannot overlap `[range_lo, range_hi)`.
+fn walk_range_node<F>(
+    ld: &mut Loader<'_>,
+    n: &mut Node,
+    range_lo: &str,
+    range_hi: &str,
+    f: &mut F,
+    at: Place<'_>,
+) -> Result<(), MstError>
+where
+    F: FnMut(&str, Cid) -> Result<(), MstError>,
+{
+    ld.ensure_loaded(n, at)?;
+    // Find first child/entry slot that could contain keys >= range_lo.
+    let start_i = n
+        .entries
+        .partition_point(|e| fast_key_cmp(e.key.as_str(), range_lo).is_lt());
+    for i in start_i..=n.entries.len() {
+        if let Some(j) = i.checked_sub(1)
+            && j >= start_i
+            && let Some(e) = n.entries.get(j)
+        {
+            if !fast_key_cmp(e.key.as_str(), range_hi).is_lt() {
+                return Ok(());
+            }
+            f(&e.key, e.val)?;
+        }
+        if let (Some(child), child_place) = child_at(n, i, at) {
+            // Child keys are strictly between child_place.lo and child_place.hi.
+            // Skip if child_place.hi <= range_lo or child_place.lo >= range_hi.
+            let above_lo = child_place
+                .hi
+                .is_none_or(|hi| fast_key_cmp(range_lo, hi).is_lt());
+            let below_hi = child_place
+                .lo
+                .is_none_or(|lo| fast_key_cmp(lo, range_hi).is_lt());
+            if above_lo && below_hi {
+                walk_range_node(ld, child, range_lo, range_hi, f, child_place)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn walk_reachable_node<F>(
     ld: &mut Loader<'_>,
     n: &mut Node,
@@ -1364,7 +1591,8 @@ fn slot_subtree<'n>(n: &'n mut Node, slot: Slot, at: Place<'n>) -> Child<'n> {
 /// Index of the first entry whose key is at least `key`, or the entry
 /// count if there is none. Its slot is `findGtOrEqualLeafIndex`.
 fn gte_entry(n: &Node, key: &str) -> usize {
-    n.entries.partition_point(|e| e.key.as_str() < key)
+    n.entries
+        .partition_point(|e| fast_key_cmp(e.key.as_str(), key).is_lt())
 }
 
 /// The slot just before entry `i`, or the last slot when `i` is the entry
@@ -1624,97 +1852,188 @@ fn prune_empty(n: Box<Node>, released: &mut Vec<Cid>) -> Option<Box<Node>> {
 /// so the chain stays correct as later loads walk further. atproto/indigo
 /// handles the same case via a post-load `ensureHeights` walk; we propagate
 /// eagerly during the lazy load instead.
-fn populate_node(n: &mut Node, nd: &NodeData, at: Place<'_>) -> Result<(), MstError> {
-    let mut entries: Vec<Entry> = Vec::with_capacity(nd.entries.len());
-    for_each_key(nd, |_, ed, key| {
+fn populate_node(n: &mut Node, nd: &BorrowedNode<'_>, at: Place<'_>) -> Result<(), MstError> {
+    let raw_entries = nd.entries.as_slice();
+    let mut entries: Vec<Entry> = Vec::with_capacity(raw_entries.len());
+    let mut has_right_child = false;
+    for_each_borrowed_key(raw_entries, |_, ed, key| {
+        has_right_child |= ed.right.is_some();
         entries.push(Entry {
-            key: key.to_owned(),
+            key: KeyStr(Box::from(key)),
             val: ed.value,
             right: ed.right.map(|cid| Box::new(Node::stub(cid, 0))),
         });
     })?;
     // Entries are in order, so checking the ends checks them all.
-    for e in entries.first().into_iter().chain(entries.last()) {
-        if !at.admits(&e.key) {
-            return Err(out_of_place(&e.key));
-        }
+    if let Some(first) = entries.first()
+        && !at.admits(&first.key)
+    {
+        return Err(out_of_place(&first.key));
+    }
+    if entries.len() > 1
+        && let Some(last) = entries.last()
+        && !at.admits(&last.key)
+    {
+        return Err(out_of_place(&last.key));
     }
 
-    // Derive height from entries when we have one; otherwise preserve the
-    // parent-seeded height for empty intermediates.
-    let height = match entries.first() {
-        Some(first) => height_for_key(&first.key),
-        None => n.height,
-    };
-
-    // Child stubs need their height now, because n.height was not known when
-    // the entries were built. This is what keeps empty intermediates
-    // loadable: when a later load reaches such a child and finds its entries
-    // empty, the height seeded here is the only signal it has.
-    let child_height = height.saturating_sub(1);
-    for entry in &mut entries {
-        if let Some(right) = &mut entry.right {
-            right.height = child_height;
+    let has_children = nd.left.is_some() || has_right_child;
+    if has_children {
+        // Derive height from entries when we have one; otherwise preserve the
+        // parent-seeded height for empty intermediates.
+        let height = match entries.first() {
+            Some(first) => height_for_key(&first.key),
+            None => n.height,
+        };
+        let child_height = height.saturating_sub(1);
+        for entry in &mut entries {
+            if let Some(right) = &mut entry.right {
+                right.height = child_height;
+            }
         }
+        n.left = nd.left.map(|cid| Box::new(Node::stub(cid, child_height)));
+        n.height = height;
+    } else {
+        // Leaf node (~80% of all MST nodes): no child stubs need a height hint!
+        // Defer SHA-256 `height_for_key` until `insert_node` / `split_node` touches `n`.
+        n.left = None;
+        n.height = if entries.is_empty() {
+            n.height
+        } else {
+            HEIGHT_UNKNOWN
+        };
     }
 
-    n.left = nd.left.map(|cid| Box::new(Node::stub(cid, child_height)));
     n.entries = entries;
-    n.height = height;
     n.loaded = true;
     Ok(())
 }
 
-fn too_deep(cid: Cid) -> MstError {
+pub(crate) fn too_deep(cid: Cid) -> MstError {
     MstError::InvalidNode(format!(
         "node {cid} is more than {MAX_DEPTH} levels below the root"
     ))
 }
 
-fn out_of_place(key: &str) -> MstError {
+pub(crate) fn out_of_place(key: &str) -> MstError {
     MstError::InvalidNode(format!(
         "key {key:?} is outside the range its place in the tree allows"
     ))
 }
 
-/// Rebuild each entry's full key from the node's prefix compression and call
-/// `f` with the entry's index, the entry and its key, in order.
-fn for_each_key(nd: &NodeData, mut f: impl FnMut(usize, &EntryData, &str)) -> Result<(), MstError> {
-    let (mut key, mut prev) = (Vec::new(), Vec::new());
-    for (i, ed) in nd.entries.iter().enumerate() {
-        // The prefix length must not exceed the previous key's length. For the
-        // first entry this means prefix_len must be 0 (full key). Without this
-        // guard a malformed/hostile node block would silently reconstruct the
-        // WRONG key — silent corruption of a content-addressed structure.
-        // Reject instead. (atmos mst.go:886-888)
-        let Some(prefix) = prev.get(..ed.prefix_len) else {
+/// 256-byte LUT for MST key characters:
+/// `1` = allowed segment char `[a-zA-Z0-9_~-:.]`, `2` = `'/'`, `0` = invalid.
+const MST_KEY_LUT: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut c = 0usize;
+    while c < 256 {
+        let b = c as u8;
+        if (b >= b'a' && b <= b'z')
+            || (b >= b'A' && b <= b'Z')
+            || (b >= b'0' && b <= b'9')
+            || matches!(b, b'_' | b'~' | b'-' | b':' | b'.')
+        {
+            t[c] = 1;
+        } else if b == b'/' {
+            t[c] = 2;
+        }
+        c += 1;
+    }
+    t
+};
+
+/// Rebuild each entry's full key in a single 1 KiB stack buffer from the node's
+/// prefix compression, validating UTF-8, MST key grammar, and strict ascending order.
+pub(crate) fn for_each_borrowed_key<'a>(
+    entries: &[BorrowedEntry<'a>],
+    mut f: impl FnMut(usize, &BorrowedEntry<'a>, &str),
+) -> Result<(), MstError> {
+    let mut key_buf = [0u8; node::MAX_KEY_LEN as usize];
+    let mut prev_len = 0usize;
+    let mut prev_slash = 0usize;
+
+    for (i, ed) in entries.iter().enumerate() {
+        let p = ed.prefix_len;
+        if p > prev_len {
             return Err(MstError::InvalidNode(format!(
                 "entry prefix length {} exceeds previous key length {}",
-                ed.prefix_len,
-                prev.len()
+                p, prev_len
             )));
-        };
-        key.clear();
-        key.extend_from_slice(prefix);
-        key.extend_from_slice(&ed.key_suffix);
-        let text = std::str::from_utf8(&key)
-            .map_err(|_| MstError::InvalidNode("key is not valid UTF-8".into()))?;
-        if !is_valid_key(text) {
+        }
+        let suffix = ed.key_suffix;
+        let new_len = p + suffix.len();
+
+        // Check strict ascending order BEFORE overwriting key_buf[p..prev_len]:
+        // Since new_key[..p] == prev_key[..p], new_key <= prev_key iff suffix <= prev_key[p..prev_len].
+        let out_of_order = i > 0 && suffix <= &key_buf[p..prev_len];
+
+        if new_len > key_buf.len() {
+            // Key exceeds MAX_KEY_LEN (1024): check UTF-8 first to match error precedence, then reject.
+            let mut full = Vec::with_capacity(new_len);
+            full.extend_from_slice(&key_buf[..p]);
+            full.extend_from_slice(suffix);
+            let text = std::str::from_utf8(&full)
+                .map_err(|_| MstError::InvalidNode("key is not valid UTF-8".into()))?;
             return Err(MstError::InvalidNode(format!("invalid MST key {text:?}")));
         }
 
-        // Entries within a node must be in strictly ascending key order; the
-        // whole tree's get/diff/binary-search logic relies on it. A block whose
-        // entries are out of order (malformed or hostile) must be rejected, not
-        // loaded as-is. (atmos mst.go:894-896)
-        if i > 0 && key <= prev {
+        // Fast incremental MST key validation on `suffix`!
+        // Every valid MST key has all bytes in {1, 2}, exactly one '/' at slash in 1..(new_len - 1).
+        let slash_pos = if i > 0 && p > prev_slash {
+            // Prefix already contains the single '/' at `prev_slash > 0`!
+            // Suffix must contain ONLY class-1 bytes (no second '/') and new_len > prev_slash + 1.
+            let mut all_seg = new_len > prev_slash + 1;
+            for &b in suffix {
+                all_seg &= MST_KEY_LUT[b as usize] == 1;
+            }
+            if all_seg { Some(prev_slash) } else { None }
+        } else {
+            // Slash is either at `p == prev_slash` (not included) or inside `suffix`.
+            // Prefix [..p] (when i > 0 and p <= prev_slash) contains only class-1 bytes.
+            let mut slash = None;
+            let mut ok = true;
+            for (k, &b) in suffix.iter().enumerate() {
+                match MST_KEY_LUT[b as usize] {
+                    1 => {}
+                    2 if slash.is_none() => slash = Some(p + k),
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            match slash {
+                Some(s) if ok && s > 0 && s + 1 < new_len => Some(s),
+                _ => None,
+            }
+        };
+
+        let Some(slash) = slash_pos else {
+            let mut full = Vec::with_capacity(new_len);
+            full.extend_from_slice(&key_buf[..p]);
+            full.extend_from_slice(suffix);
+            let text = std::str::from_utf8(&full)
+                .map_err(|_| MstError::InvalidNode("key is not valid UTF-8".into()))?;
+            return Err(MstError::InvalidNode(format!("invalid MST key {text:?}")));
+        };
+
+        if out_of_order {
+            let prev_str = String::from_utf8_lossy(&key_buf[..prev_len]).into_owned();
+            key_buf[p..new_len].copy_from_slice(suffix);
+            let text = std::str::from_utf8(&key_buf[..new_len]).unwrap_or_default();
             return Err(MstError::InvalidNode(format!(
-                "entry key {text:?} is not greater than previous key {:?}",
-                String::from_utf8_lossy(&prev)
+                "entry key {text:?} is not greater than previous key {prev_str:?}",
             )));
         }
+
+        key_buf[p..new_len].copy_from_slice(suffix);
+        prev_len = new_len;
+        prev_slash = slash;
+
+        // All bytes in key_buf[..new_len] passed MST_KEY_LUT (pure ASCII), so from_utf8 always succeeds.
+        let text = std::str::from_utf8(&key_buf[..new_len])
+            .map_err(|_| MstError::InvalidNode("key is not valid UTF-8".into()))?;
         f(i, ed, text);
-        std::mem::swap(&mut key, &mut prev);
     }
     Ok(())
 }
@@ -1738,39 +2057,43 @@ fn search_blocks(
             .read_block(&cid)?
             .ok_or_else(|| MstError::BlockNotFound(cid.to_string()))?;
         path.push(cid);
-        let nd = decode_node_data(&data)?;
+        let nd = decode_node_borrowed(&data)?;
+        let entries_slice = nd.entries.as_slice();
         let place = Place {
             depth,
             lo: lo.as_deref(),
             hi: hi.as_deref(),
         };
-        let last = nd.entries.len().saturating_sub(1);
+        let last = entries_slice.len().saturating_sub(1);
         let mut misplaced = None;
-        // The first entry at or after `key` and whether it is `key`, and the
-        // keys either side of the subtree before it.
-        let mut at = None;
+        let mut found_at = None;
         let (mut below, mut above) = (None, None);
-        for_each_key(&nd, |i, _, k| {
+        for_each_borrowed_key(entries_slice, |i, _, k| {
             if (i == 0 || i == last) && !place.admits(k) {
                 misplaced.get_or_insert_with(|| out_of_place(k));
             }
-            if at.is_none() && key <= k {
-                at = Some((i, key == k));
-                above = Some(k.to_owned());
-            } else if at.is_none() {
-                let below = below.get_or_insert_with(String::new);
-                below.clear();
-                below.push_str(k);
+            if found_at.is_none() {
+                let ord = fast_key_cmp(key, k);
+                if ord.is_le() {
+                    found_at = Some((i, ord.is_eq()));
+                    if ord.is_lt() {
+                        above = Some(k.to_owned());
+                    }
+                } else {
+                    let below = below.get_or_insert_with(String::new);
+                    below.clear();
+                    below.push_str(k);
+                }
             }
         })?;
         if let Some(e) = misplaced {
             return Err(e);
         }
-        let child = match at {
-            Some((i, true)) => return Ok(nd.entries.get(i).map(|e| e.value)),
+        let child = match found_at {
+            Some((i, true)) => return Ok(entries_slice.get(i).map(|e| e.value)),
             Some((0, false)) => nd.left,
-            Some((i, false)) => nd.entries.get(i - 1).and_then(|e| e.right),
-            None => nd.entries.last().map_or(nd.left, |e| e.right),
+            Some((i, false)) => entries_slice.get(i - 1).and_then(|e| e.right),
+            None => entries_slice.last().map_or(nd.left, |e| e.right),
         };
         match child {
             Some(next) => cid = next,
@@ -1786,25 +2109,30 @@ fn search_blocks(
 /// requires of every key it inserts or loads: a collection and a record key
 /// separated by one `/`, neither empty, using only ASCII letters, digits and
 /// `_~-:.`, and at most 1024 bytes in all.
+#[inline]
 pub fn is_valid_key(key: &str) -> bool {
     let bytes = key.as_bytes();
-    let Some(slash) = bytes.iter().position(|&b| b == b'/') else {
+    if bytes.len() < 3 || bytes.len() as u64 > node::MAX_KEY_LEN {
         return false;
-    };
-    let allowed = |b: &u8| b.is_ascii_alphanumeric() || b"_~-:.".contains(b);
-    bytes.len() as u64 <= node::MAX_KEY_LEN
-        && slash > 0
-        && slash + 1 < bytes.len()
-        && bytes[..slash].iter().all(allowed)
-        && bytes[slash + 1..].iter().all(allowed)
+    }
+    let mut slash = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        match MST_KEY_LUT[b as usize] {
+            1 => {}
+            2 if slash.is_none() => slash = Some(i),
+            _ => return false,
+        }
+    }
+    matches!(slash, Some(s) if s > 0 && s + 1 < bytes.len())
 }
 
 /// Find the entry index where key would be found.
 /// Returns 0 if key < all entries (meaning use n.left).
 /// Returns i if key should be in the subtree after entries[i-1].
+#[inline]
 fn find_child_index(n: &Node, key: &str) -> usize {
     n.entries
-        .binary_search_by(|e| e.key.as_str().cmp(key))
+        .binary_search_by(|e| fast_key_cmp(e.key.as_str(), key))
         .unwrap_or_else(|x| x)
 }
 
@@ -3980,5 +4308,58 @@ mod tests {
         let got = DetachedTree::load(missing).search_path(&NoBlocks, "a/b", &mut Vec::new());
         assert!(matches!(&got, Err(MstError::BlockNotFound(c)) if *c == missing.to_string()));
         assert_eq!(format!("{got:?}"), format!("{want:?}"));
+    }
+
+    #[test]
+    fn loaded_leaf_merged_with_child_preserves_height_when_emptied_and_reinserted() {
+        use crate::mst::block_store::MemBlockStore;
+
+        // Pick keys with deterministic heights: k_h1 (height 1) < k_h2 (height 2) < k_h0 (height 0).
+        let mut k_h1 = String::new();
+        let mut k_h2 = String::new();
+        let mut k_h0 = String::new();
+        for i in 0..10_000 {
+            let candidate = format!("col/a{i:05}");
+            if k_h1.is_empty() && height_for_key(&candidate) == 1 {
+                k_h1 = candidate;
+            }
+        }
+        for i in 0..10_000 {
+            let candidate = format!("col/m{i:05}");
+            if k_h2.is_empty() && height_for_key(&candidate) == 2 {
+                k_h2 = candidate;
+            }
+        }
+        for i in 0..10_000 {
+            let candidate = format!("col/z{i:05}");
+            if k_h0.is_empty() && height_for_key(&candidate) == 0 {
+                k_h0 = candidate;
+            }
+        }
+        assert!(!k_h1.is_empty() && !k_h2.is_empty() && !k_h0.is_empty());
+
+        let val = Cid::compute(Codec::Drisl, b"v");
+        let store = MemBlockStore::new();
+        let mut fresh = DetachedTree::new();
+        fresh.insert(&store, k_h1.clone(), val).unwrap();
+        fresh.insert(&store, k_h2.clone(), val).unwrap();
+        fresh.insert(&store, k_h0.clone(), val).unwrap();
+        let fw = fresh.flush().unwrap();
+        for (c, b) in fw.new_blocks {
+            store.put_block(c, b).unwrap();
+        }
+
+        // Load from blocks: k_h1 sits in a childless height-1 left node (HEIGHT_UNKNOWN),
+        // while k_h0 sits under an empty height-1 right filler below k_h2.
+        // Removing k_h2 merges the empty filler's height-0 child onto k_h1's node;
+        // removing k_h1 empties that height-1 node; re-inserting k_h1 and k_h2
+        // must produce the exact original canonical root CID.
+        let mut loaded = DetachedTree::load(fw.root);
+        loaded.remove(&store, &k_h2).unwrap();
+        loaded.remove(&store, &k_h1).unwrap();
+        loaded.insert(&store, k_h1, val).unwrap();
+        loaded.insert(&store, k_h2, val).unwrap();
+        let lw = loaded.flush().unwrap();
+        assert_eq!(lw.root, fw.root);
     }
 }

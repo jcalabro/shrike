@@ -1,7 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Serialize, Serializer};
 
 use crate::syntax::{Did, Handle, SyntaxError};
 
@@ -16,6 +16,16 @@ pub enum AtIdentifier {
 }
 
 impl AtIdentifier {
+    #[inline]
+    pub(crate) fn check_bytes(b: &[u8]) -> bool {
+        if b.starts_with(b"did:") {
+            Did::check_bytes(b)
+        } else {
+            Handle::check_bytes(b)
+        }
+    }
+
+    #[inline]
     pub(crate) fn validate(raw: &str) -> Result<(), SyntaxError> {
         if raw.starts_with("did:") {
             Did::validate(raw)
@@ -47,6 +57,15 @@ impl AtIdentifier {
         match self {
             AtIdentifier::Did(_) => None,
             AtIdentifier::Handle(h) => Some(h),
+        }
+    }
+
+    /// Borrow the identifier as a string slice without allocating.
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        match self {
+            AtIdentifier::Did(d) => d.as_str(),
+            AtIdentifier::Handle(h) => h.as_str(),
         }
     }
 }
@@ -99,16 +118,11 @@ impl From<Handle> for AtIdentifier {
 
 impl Serialize for AtIdentifier {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_string())
+        serializer.serialize_str(self.as_str())
     }
 }
 
-impl<'de> Deserialize<'de> for AtIdentifier {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        AtIdentifier::try_from(s.as_str()).map_err(serde::de::Error::custom)
-    }
-}
+super::impl_str_deserialize!(AtIdentifier, "an AT Protocol DID or handle");
 
 // ---------------------------------------------------------------------------
 // Tests

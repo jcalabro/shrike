@@ -1,4 +1,6 @@
-use crate::cbor::{Cid, Codec, Encoder, Value, decode, encode_text_map};
+use crate::cbor::decode::{DecodeErr, Decoder, ErrKind};
+use crate::cbor::encode::{put_cid, put_head, put_text};
+use crate::cbor::{Cid, Codec};
 use crate::crypto::{Signature, SigningKey, VerifyingKey};
 use crate::syntax::{Did, Tid};
 
@@ -71,29 +73,15 @@ impl Commit {
     }
 
     /// Encode all fields except sig to DRISL bytes (for signing/verification).
-    ///
-    /// Uses a reusable buffer when called from `sign`/`verify` to avoid
-    /// repeated allocation.
     pub fn unsigned_bytes(&self) -> Result<Vec<u8>, RepoError> {
-        let mut buf = Vec::with_capacity(192);
-        self.unsigned_bytes_into(&mut buf)?;
+        let mut buf = Vec::with_capacity(140 + self.did.as_str().len());
+        self.write_cbor(&mut buf, None);
         Ok(buf)
-    }
-
-    /// Encode unsigned bytes into an existing buffer (avoids allocation).
-    #[inline]
-    fn unsigned_bytes_into(&self, buf: &mut Vec<u8>) -> Result<(), RepoError> {
-        buf.clear();
-        let mut enc = Encoder::new(buf);
-        let keys: &[&str] = &["did", "rev", "data", "prev", "version"];
-        encode_text_map(&mut enc, keys, |enc, key| self.encode_field(enc, key))?;
-        Ok(())
     }
 
     /// Sign this commit, populating the sig field.
     pub fn sign(&mut self, key: &dyn SigningKey) -> Result<(), RepoError> {
-        let unsigned = self.unsigned_bytes()?;
-        let sig = key.sign(&unsigned)?;
+        let sig = self.with_unsigned_slice(|unsigned| key.sign(unsigned))?;
         self.sig = Some(sig);
         Ok(())
     }
@@ -106,40 +94,147 @@ impl Commit {
             .sig
             .as_ref()
             .ok_or_else(|| RepoError::Commit("commit has no signature".into()))?;
-        let unsigned = self.unsigned_bytes()?;
-        key.verify(&unsigned, sig)?;
+        self.with_unsigned_slice(|unsigned| key.verify(unsigned, sig))?;
         Ok(())
     }
 
+    /// Format unsigned commit bytes directly on a 256-byte stack buffer for
+    /// standard DIDs (<= 110 bytes, zero heap allocation!), falling back to `Vec`
+    /// for unusually long DIDs.
+    #[inline]
+    fn with_unsigned_slice<T, E>(&self, f: impl FnOnce(&[u8]) -> Result<T, E>) -> Result<T, E> {
+        let did_bytes = self.did.as_str().as_bytes();
+        if did_bytes.len() <= 110 {
+            let mut buf = [0u8; 256];
+            let mut pos = 0usize;
+            buf[pos] = 0xa5; // map(5)
+            pos += 1;
+            // "did"
+            buf[pos..pos + 4].copy_from_slice(b"\x63did");
+            pos += 4;
+            if did_bytes.len() < 24 {
+                buf[pos] = 0x60 | (did_bytes.len() as u8);
+                pos += 1;
+            } else {
+                buf[pos] = 0x78;
+                buf[pos + 1] = did_bytes.len() as u8;
+                pos += 2;
+            }
+            buf[pos..pos + did_bytes.len()].copy_from_slice(did_bytes);
+            pos += did_bytes.len();
+            // "rev" -> 13-char ASCII TID
+            buf[pos..pos + 4].copy_from_slice(b"\x63rev");
+            pos += 4;
+            buf[pos] = 0x6d; // text(13)
+            pos += 1;
+            buf[pos..pos + 13].copy_from_slice(&self.rev.to_ascii());
+            pos += 13;
+            // "data" -> tag42 CID (41 bytes)
+            buf[pos..pos + 5].copy_from_slice(b"\x64data");
+            pos += 5;
+            pos += put_cid_slice(&mut buf[pos..], &self.data);
+            // "prev" -> null or tag42 CID
+            buf[pos..pos + 5].copy_from_slice(b"\x64prev");
+            pos += 5;
+            match &self.prev {
+                Some(prev) => pos += put_cid_slice(&mut buf[pos..], prev),
+                None => {
+                    buf[pos] = 0xf6;
+                    pos += 1;
+                }
+            }
+            // "version"
+            buf[pos..pos + 8].copy_from_slice(b"\x67version");
+            pos += 8;
+            let v = u64::from(self.version);
+            if v < 24 {
+                buf[pos] = v as u8;
+                pos += 1;
+            } else if v <= 0xff {
+                buf[pos] = 0x18;
+                buf[pos + 1] = v as u8;
+                pos += 2;
+            } else if v <= 0xffff {
+                let [a, b] = (v as u16).to_be_bytes();
+                buf[pos..pos + 3].copy_from_slice(&[0x19, a, b]);
+                pos += 3;
+            } else {
+                let [a, b, c, d] = self.version.to_be_bytes();
+                buf[pos..pos + 5].copy_from_slice(&[0x1a, a, b, c, d]);
+                pos += 5;
+            }
+            f(&buf[..pos])
+        } else {
+            let mut vec = Vec::with_capacity(140 + did_bytes.len());
+            self.write_cbor(&mut vec, None);
+            f(&vec)
+        }
+    }
+
     /// Encode the full commit (including sig) to DRISL bytes.
-    ///
-    /// Errors if the commit is unsigned: fabricating an all-zero signature
-    /// would round-trip back through [`Commit::from_cbor`] as a *present*
-    /// (but bogus) signature, silently promoting an unsigned commit into a
-    /// structurally-signed one. Sign the commit first (or use
-    /// [`Commit::unsigned_bytes`] for the to-be-signed bytes).
     #[inline]
     pub fn to_cbor(&self) -> Result<Vec<u8>, RepoError> {
-        if self.sig.is_none() {
+        let Some(ref sig) = self.sig else {
             return Err(RepoError::Commit(
                 "cannot encode an unsigned commit with to_cbor; sign it first".into(),
             ));
-        }
-        let mut buf = Vec::with_capacity(256);
-        let mut enc = Encoder::new(&mut buf);
-        let keys: &[&str] = &["did", "rev", "sig", "data", "prev", "version"];
-        encode_text_map(&mut enc, keys, |enc, key| self.encode_field(enc, key))?;
+        };
+        let mut buf = Vec::with_capacity(210 + self.did.as_str().len());
+        self.write_cbor(&mut buf, Some(sig));
         Ok(buf)
     }
 
-    /// Decode a commit from DRISL bytes.
+    /// Write canonical DRISL commit bytes directly with pre-sorted keys
+    /// (`"did"`, `"rev"`, `["sig"]`, `"data"`, `"prev"`, `"version"`).
+    #[inline]
+    fn write_cbor(&self, buf: &mut Vec<u8>, sig: Option<&Signature>) {
+        buf.push(if sig.is_some() { 0xa6 } else { 0xa5 });
+        // "did"
+        buf.extend_from_slice(b"\x63did");
+        put_text(buf, self.did.as_str());
+        // "rev"
+        buf.extend_from_slice(b"\x63rev\x6d");
+        buf.extend_from_slice(&self.rev.to_ascii());
+        // "sig" (if signed)
+        if let Some(s) = sig {
+            let sb = s.as_bytes();
+            buf.extend_from_slice(b"\x63sig");
+            put_head(buf, 2, sb.len() as u64);
+            buf.extend_from_slice(sb);
+        }
+        // "data"
+        buf.extend_from_slice(b"\x64data");
+        put_cid(buf, &self.data);
+        // "prev"
+        buf.extend_from_slice(b"\x64prev");
+        match &self.prev {
+            Some(cid) => put_cid(buf, cid),
+            None => buf.push(0xf6),
+        }
+        // "version"
+        buf.extend_from_slice(b"\x67version");
+        put_head(buf, 0, u64::from(self.version));
+    }
+
+    /// Decode a commit from DRISL bytes without intermediate `Value` allocations.
     #[inline]
     pub fn from_cbor(data: &[u8]) -> Result<Self, RepoError> {
-        let val = decode(data)?;
-        let entries = match val {
-            Value::Map(entries) => entries,
-            _ => return Err(RepoError::Commit("commit is not a CBOR map".into())),
-        };
+        let mut dec = Decoder::new(data);
+        let head = dec.read_byte_fast().map_err(DecodeErr::into_cbor_error)?;
+        if head >> 5 != 5 {
+            let mut check = Decoder::new(data);
+            check.skip_value()?;
+            if !check.is_empty() {
+                return Err(crate::cbor::CborError::InvalidCbor(
+                    "trailing data after value".into(),
+                )
+                .into());
+            }
+            return Err(RepoError::Commit("commit is not a CBOR map".into()));
+        }
+        let map_len = dec
+            .collection_len_fast(head & 0x1f, ErrKind::MapTooLong)
+            .map_err(DecodeErr::into_cbor_error)?;
 
         let mut did: Option<Did> = None;
         let mut version: Option<u32> = None;
@@ -147,58 +242,34 @@ impl Commit {
         let mut prev: Option<Cid> = None;
         let mut data_cid: Option<Cid> = None;
         let mut sig: Option<Signature> = None;
+        let mut prev_key: &[u8] = &[];
 
-        for (key, value) in &entries {
-            match *key {
-                "did" => {
-                    let s = match value {
-                        Value::Text(s) => *s,
-                        _ => return Err(RepoError::Commit("'did' is not a string".into())),
-                    };
+        for _ in 0..map_len {
+            let key = dec
+                .read_map_key_bytes_fast(&mut prev_key)
+                .map_err(DecodeErr::into_cbor_error)?;
+            match key {
+                b"did" => {
+                    let s = read_commit_text(&mut dec, "'did' is not a string")?;
                     did = Some(
                         Did::try_from(s)
                             .map_err(|e| RepoError::Commit(format!("invalid did: {e}")))?,
                     );
                 }
-                "version" => {
-                    let v = match value {
-                        Value::Unsigned(v) => *v,
-                        _ => return Err(RepoError::Commit("'version' is not an integer".into())),
-                    };
-                    if v != 2 && v != 3 {
-                        return Err(RepoError::Commit(format!(
-                            "unsupported commit version {v}, expected 2 or 3"
-                        )));
-                    }
-                    version = Some(v as u32);
-                }
-                "rev" => {
-                    let s = match value {
-                        Value::Text(s) => *s,
-                        _ => return Err(RepoError::Commit("'rev' is not a string".into())),
-                    };
+                b"rev" => {
+                    let s = read_commit_text(&mut dec, "'rev' is not a string")?;
                     rev = Some(
                         Tid::try_from(s)
                             .map_err(|e| RepoError::Commit(format!("invalid rev: {e}")))?,
                     );
                 }
-                "data" => {
-                    let c = match value {
-                        Value::Cid(c) => *c,
-                        _ => return Err(RepoError::Commit("'data' is not a CID".into())),
-                    };
-                    data_cid = Some(c);
-                }
-                "prev" => match value {
-                    Value::Cid(c) => prev = Some(*c),
-                    Value::Null => {}
-                    _ => return Err(RepoError::Commit("'prev' is not a CID or null".into())),
-                },
-                "sig" => {
-                    let bytes = match value {
-                        Value::Bytes(b) => *b,
-                        _ => return Err(RepoError::Commit("'sig' is not bytes".into())),
-                    };
+                b"sig" => {
+                    let b = peek_major(&dec)?;
+                    if b >> 5 != 2 {
+                        dec.skip_value()?;
+                        return Err(RepoError::Commit("'sig' is not bytes".into()));
+                    }
+                    let bytes = dec.bytes()?;
                     if bytes.len() != 64 {
                         return Err(RepoError::Commit(format!(
                             "sig must be 64 bytes, got {}",
@@ -209,8 +280,49 @@ impl Commit {
                     arr.copy_from_slice(bytes);
                     sig = Some(Signature::from_bytes(arr));
                 }
-                _ => {} // ignore unknown fields
+                b"data" => {
+                    let b = peek_major(&dec)?;
+                    if b >> 5 != 6 {
+                        dec.skip_value()?;
+                        return Err(RepoError::Commit("'data' is not a CID".into()));
+                    }
+                    data_cid = Some(dec.cid()?);
+                }
+                b"prev" => {
+                    if !dec.consume_null() {
+                        let b = peek_major(&dec)?;
+                        if b >> 5 != 6 {
+                            dec.skip_value()?;
+                            return Err(RepoError::Commit("'prev' is not a CID or null".into()));
+                        }
+                        prev = Some(dec.cid()?);
+                    }
+                }
+                b"version" => {
+                    let b = peek_major(&dec)?;
+                    if b >> 5 != 0 {
+                        dec.skip_value()?;
+                        return Err(RepoError::Commit("'version' is not an integer".into()));
+                    }
+                    let v = dec.u64()?;
+                    if v != 2 && v != 3 {
+                        return Err(RepoError::Commit(format!(
+                            "unsupported commit version {v}, expected 2 or 3"
+                        )));
+                    }
+                    version = Some(v as u32);
+                }
+                _ => {
+                    crate::cbor::decode::utf8_fast(key).map_err(DecodeErr::into_cbor_error)?;
+                    dec.skip_value()?;
+                }
             }
+        }
+
+        if !dec.is_empty() {
+            return Err(
+                crate::cbor::CborError::InvalidCbor("trailing data after value".into()).into(),
+            );
         }
 
         let ver = version.ok_or_else(|| RepoError::Commit("missing 'version'".into()))?;
@@ -224,8 +336,6 @@ impl Commit {
             return Err(RepoError::Commit("v3 commit missing required 'sig'".into()));
         }
 
-        // For v2, rev may be absent; default to the epoch TID (timestamp 0,
-        // clock 0), which is the zero value.
         let rev = rev.unwrap_or_default();
 
         Ok(Commit {
@@ -237,27 +347,32 @@ impl Commit {
             sig,
         })
     }
+}
 
-    /// Encode a single field by key name.
-    fn encode_field<W: std::io::Write>(
-        &self,
-        enc: &mut Encoder<W>,
-        key: &str,
-    ) -> Result<(), crate::cbor::CborError> {
-        match key {
-            "did" => enc.encode_text(self.did.as_str()),
-            "rev" => enc.encode_text(&self.rev.to_string()),
-            "sig" => match &self.sig {
-                Some(s) => enc.encode_bytes(s.as_bytes()),
-                None => enc.encode_bytes(&[0u8; 64]),
-            },
-            "data" => enc.encode_cid(&self.data),
-            "prev" => match &self.prev {
-                Some(cid) => enc.encode_cid(cid),
-                None => enc.encode_null(),
-            },
-            "version" => enc.encode_u64(u64::from(self.version)),
-            _ => Ok(()),
-        }
+#[inline(always)]
+fn peek_major(dec: &Decoder<'_>) -> Result<u8, RepoError> {
+    dec.raw_input()
+        .get(dec.position())
+        .copied()
+        .ok_or_else(|| DecodeErr::new(ErrKind::Eof).into_cbor_error().into())
+}
+
+#[inline(always)]
+fn read_commit_text<'a>(dec: &mut Decoder<'a>, msg: &'static str) -> Result<&'a str, RepoError> {
+    let b = peek_major(dec)?;
+    if b >> 5 != 3 {
+        dec.skip_value()?;
+        return Err(RepoError::Commit(msg.into()));
     }
+    Ok(dec.text()?)
+}
+
+#[inline(always)]
+fn put_cid_slice(dst: &mut [u8], cid: &Cid) -> usize {
+    dst[0..6].copy_from_slice(&[0xd8, 0x2a, 0x58, 0x25, 0x00, 0x01]);
+    dst[6] = cid.codec() as u8;
+    dst[7] = 0x12;
+    dst[8] = 0x20;
+    dst[9..41].copy_from_slice(cid.hash());
+    41
 }

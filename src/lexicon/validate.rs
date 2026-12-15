@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use crate::lexicon::catalog::Catalog;
+use crate::lexicon::catalog::{Catalog, FastDef, FastObject};
 use crate::lexicon::error::{ValidationError, ValidationErrorKind};
 use crate::lexicon::schema::{Def, FieldSchema, ObjectDef, RecordDef, resolve_ref};
 
@@ -18,39 +18,58 @@ pub fn validate_record(
     collection: &str,
     record: &Value,
 ) -> Result<(), ValidationError> {
-    let schema = catalog
-        .get(collection)
+    let entry = catalog
+        .get_entry(collection)
         .ok_or_else(|| ValidationError::UnknownCollection(collection.to_owned()))?;
 
-    let def = schema
-        .defs
-        .get("main")
-        .ok_or_else(|| ValidationError::Schema(format!("schema {collection} has no main def")))?;
-
-    let record_def = match def {
-        Def::Record(r) => r,
-        _ => {
+    let fast_record = match &entry.main_record {
+        Some(fo) => fo,
+        None => {
+            if !entry.fast_defs.contains_key("main") {
+                return Err(ValidationError::Schema(format!(
+                    "schema {collection} has no main def"
+                )));
+            }
             return Err(ValidationError::Schema(format!(
                 "main def in {collection} is not a record"
             )));
         }
     };
 
-    // If $type is present it must match the collection.
-    if let Some(obj) = record.as_object()
-        && let Some(t) = obj.get("$type")
-        && t.as_str() != Some(collection)
-    {
-        return Err(ValidationError::Field {
-            path: "$type".to_owned(),
-            kind: ValidationErrorKind::TypeMismatch {
-                expected: collection.to_owned(),
-                got: t.to_string(),
-            },
-        });
+    let mut errors: Vec<ValidationError> = Vec::new();
+    if !fast_record.over_64_fallback {
+        // Fast single-pass validation over `record.as_object()`: checks `$type`,
+        // required/nullable bitmasks, and present field schemas in ONE pass over `map`
+        // with zero `BTreeMap::get` binary searches!
+        if let Some(obj) = record.as_object() {
+            if let Some(t) = obj.get("$type")
+                && t.as_str() != Some(collection)
+            {
+                return Err(ValidationError::Field {
+                    path: "$type".to_owned(),
+                    kind: ValidationErrorKind::TypeMismatch {
+                        expected: collection.to_owned(),
+                        got: t.to_string(),
+                    },
+                });
+            }
+            validate_fast_object_map(
+                catalog,
+                collection,
+                &Path::Root("record"),
+                fast_record,
+                obj,
+                &mut errors,
+            );
+            return finalize(errors);
+        }
     }
 
-    let mut errors: Vec<ValidationError> = Vec::new();
+    let Some(Def::Record(record_def)) = entry.schema.defs.get("main") else {
+        return Err(ValidationError::Schema(format!(
+            "main def in {collection} is not a record"
+        )));
+    };
     validate_object_inner(
         catalog,
         collection,
@@ -1122,6 +1141,135 @@ fn validate_object_inner(
 // Ref
 // ---------------------------------------------------------------------------
 
+fn validate_fast_object(
+    catalog: &Catalog,
+    nsid: &str,
+    path: &Path<'_>,
+    fast_obj: &FastObject,
+    value: &Value,
+    errors: &mut Vec<ValidationError>,
+) {
+    let Some(map) = value.as_object() else {
+        field_err(
+            path,
+            ValidationErrorKind::TypeMismatch {
+                expected: "object".to_owned(),
+                got: json_type_name(value).to_owned(),
+            },
+            errors,
+        );
+        return;
+    };
+    validate_fast_object_map(catalog, nsid, path, fast_obj, map, errors);
+}
+
+fn validate_fast_object_map(
+    catalog: &Catalog,
+    nsid: &str,
+    path: &Path<'_>,
+    fast_obj: &FastObject,
+    map: &serde_json::Map<String, Value>,
+    errors: &mut Vec<ValidationError>,
+) {
+    let err_base = errors.len();
+    let mut seen_req: u64 = 0;
+    let mut null_req: u64 = 0;
+
+    // `serde_json::Map` (BTreeMap) and `fast_obj.prop_keys` are both sorted in
+    // ascending `&str` byte order, so a linear two-pointer cursor matches keys
+    // without hashing or binary search. If a downstream crate enables
+    // `serde_json/preserve_order` and supplies unsorted keys, we seamlessly
+    // fall back to `binary_search_by`.
+    let prop_keys = &fast_obj.prop_keys;
+    let n_props = prop_keys.len();
+    let mut p_idx = 0usize;
+    let mut prev_key: Option<&str> = None;
+
+    for (key, field_val) in map {
+        let key_str = key.as_str();
+        let kb0 = key_str.as_bytes().first().copied().unwrap_or(0);
+        let klen = u16::try_from(key_str.len()).unwrap_or(u16::MAX);
+
+        let matched_idx = if prev_key.is_none_or(|prev| prev < key_str) {
+            while p_idx < n_props {
+                let pk = &prop_keys[p_idx];
+                if pk.first_byte < kb0 {
+                    p_idx += 1;
+                    continue;
+                }
+                if pk.first_byte > kb0 {
+                    break;
+                }
+                if pk.len == klen && &*pk.name == key_str {
+                    break;
+                }
+                if &*pk.name < key_str {
+                    p_idx += 1;
+                } else {
+                    break;
+                }
+            }
+            if p_idx < n_props && prop_keys[p_idx].len == klen && &*prop_keys[p_idx].name == key_str
+            {
+                let idx = p_idx;
+                p_idx += 1;
+                Some(idx)
+            } else {
+                None
+            }
+        } else {
+            prop_keys
+                .binary_search_by(|pk| (*pk.name).cmp(key_str))
+                .ok()
+        };
+        prev_key = Some(key_str);
+
+        if let Some(idx) = matched_idx {
+            let pk = &prop_keys[idx];
+            seen_req |= pk.req_bit;
+            if pk.req_bit != 0 && field_val.is_null() && !pk.is_nullable {
+                null_req |= pk.req_bit;
+            }
+            validate_field(
+                catalog,
+                nsid,
+                &Path::Field(path, key_str),
+                &fast_obj.prop_schemas[idx],
+                field_val,
+                pk.is_nullable,
+                errors,
+            );
+        }
+    }
+
+    let missing_req = fast_obj.required_mask & !seen_req;
+    if (missing_req | null_req) != 0 {
+        let mut req_errs = Vec::new();
+        for (i, (req_name, has_default, is_nullable)) in fast_obj.required_names.iter().enumerate()
+        {
+            let bit = 1u64 << i;
+            if (seen_req & bit) == 0 {
+                if !*has_default {
+                    field_err(
+                        &Path::Field(path, req_name),
+                        ValidationErrorKind::Required,
+                        &mut req_errs,
+                    );
+                }
+            } else if !*is_nullable && map.get(&**req_name).is_some_and(Value::is_null) {
+                other_err(
+                    &Path::Field(path, req_name),
+                    "required field is null",
+                    &mut req_errs,
+                );
+            }
+        }
+        if !req_errs.is_empty() {
+            errors.splice(err_base..err_base, req_errs);
+        }
+    }
+}
+
 fn validate_ref(
     catalog: &Catalog,
     nsid: &str,
@@ -1132,31 +1280,34 @@ fn validate_ref(
 ) {
     let (target_nsid, def_name) = resolve_ref(nsid, reference);
 
-    let schema = match catalog.get(target_nsid) {
-        Some(s) => s,
-        None => {
-            other_err(
-                path,
-                format!("unresolved ref: schema {target_nsid} not found"),
-                errors,
-            );
-            return;
-        }
+    let Some(entry) = catalog.get_entry(target_nsid) else {
+        other_err(
+            path,
+            format!("unresolved ref: schema {target_nsid} not found"),
+            errors,
+        );
+        return;
     };
 
-    let def = match schema.defs.get(def_name) {
-        Some(d) => d,
-        None => {
-            other_err(
-                path,
-                format!("unresolved ref: def {def_name} not found in {target_nsid}"),
-                errors,
-            );
-            return;
-        }
+    let Some(fast_def) = entry.fast_defs.get(def_name) else {
+        other_err(
+            path,
+            format!("unresolved ref: def {def_name} not found in {target_nsid}"),
+            errors,
+        );
+        return;
     };
 
-    validate_def(catalog, target_nsid, path, def, value, errors);
+    match fast_def {
+        FastDef::Object(fo) | FastDef::Record(fo) if !fo.over_64_fallback => {
+            validate_fast_object(catalog, target_nsid, path, fo, value, errors);
+        }
+        _ => {
+            if let Some(def) = entry.schema.defs.get(def_name) {
+                validate_def(catalog, target_nsid, path, def, value, errors);
+            }
+        }
+    }
 }
 
 fn validate_def(
@@ -1311,31 +1462,34 @@ fn validate_union(
         };
 
         // Found a matching type — validate.
-        let schema = match catalog.get(target_nsid) {
-            Some(s) => s,
-            None => {
-                other_err(
-                    path,
-                    format!("unresolved union ref: schema {target_nsid} not found"),
-                    errors,
-                );
-                return;
-            }
+        let Some(entry) = catalog.get_entry(target_nsid) else {
+            other_err(
+                path,
+                format!("unresolved union ref: schema {target_nsid} not found"),
+                errors,
+            );
+            return;
         };
 
-        let def = match schema.defs.get(def_name) {
-            Some(d) => d,
-            None => {
-                other_err(
-                    path,
-                    format!("unresolved union ref: def {def_name} not found in {target_nsid}"),
-                    errors,
-                );
-                return;
-            }
+        let Some(fast_def) = entry.fast_defs.get(def_name) else {
+            other_err(
+                path,
+                format!("unresolved union ref: def {def_name} not found in {target_nsid}"),
+                errors,
+            );
+            return;
         };
 
-        validate_def(catalog, target_nsid, path, def, value, errors);
+        match fast_def {
+            FastDef::Object(fo) | FastDef::Record(fo) if !fo.over_64_fallback => {
+                validate_fast_object_map(catalog, target_nsid, path, fo, map, errors);
+            }
+            _ => {
+                if let Some(def) = entry.schema.defs.get(def_name) {
+                    validate_def(catalog, target_nsid, path, def, value, errors);
+                }
+            }
+        }
         return;
     }
 

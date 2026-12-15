@@ -16,7 +16,7 @@ pub struct EmbedJoinLink {
 
 impl EmbedJoinLink {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(49);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -63,20 +63,23 @@ impl EmbedJoinLink {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x63\x6f\x64\x65", |decoder| {
+            field_code = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "code" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_code = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"code" => {
+                    field_code = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -181,11 +184,9 @@ impl<'a> EmbedJoinLinkCborView<'a> {
                     field_code = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -333,7 +334,7 @@ impl<'de> serde::Deserialize<'de> for EmbedJoinLinkViewJoinLinkPreviewUnion {
 
 impl EmbedJoinLinkViewJoinLinkPreviewUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -372,32 +373,12 @@ impl EmbedJoinLinkViewJoinLinkPreviewUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "chat.bsky.group.defs#joinLinkPreviewView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::chat::bsky::GroupDefsJoinLinkPreviewView::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::GroupDefsJoinLinkPreviewView::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     EmbedJoinLinkViewJoinLinkPreviewUnion::GroupDefsJoinLinkPreviewView(Box::new(
                         inner,
@@ -405,10 +386,9 @@ impl EmbedJoinLinkViewJoinLinkPreviewUnion {
                 )
             }
             "chat.bsky.group.defs#disabledJoinLinkPreviewView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner =
                     crate::api::chat::bsky::GroupDefsDisabledJoinLinkPreviewView::decode_cbor(
-                        &mut dec,
+                        probe.into_decoder(),
                     )?;
                 Ok(
                     EmbedJoinLinkViewJoinLinkPreviewUnion::GroupDefsDisabledJoinLinkPreviewView(
@@ -417,10 +397,9 @@ impl EmbedJoinLinkViewJoinLinkPreviewUnion {
                 )
             }
             "chat.bsky.group.defs#invalidJoinLinkPreviewView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner =
                     crate::api::chat::bsky::GroupDefsInvalidJoinLinkPreviewView::decode_cbor(
-                        &mut dec,
+                        probe.into_decoder(),
                     )?;
                 Ok(
                     EmbedJoinLinkViewJoinLinkPreviewUnion::GroupDefsInvalidJoinLinkPreviewView(
@@ -428,20 +407,23 @@ impl EmbedJoinLinkViewJoinLinkPreviewUnion {
                     ),
                 )
             }
-            _ => Ok(EmbedJoinLinkViewJoinLinkPreviewUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(EmbedJoinLinkViewJoinLinkPreviewUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl EmbedJoinLinkView {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(96);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -488,20 +470,28 @@ impl EmbedJoinLinkView {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(
+            b"\x6f\x6a\x6f\x69\x6e\x4c\x69\x6e\x6b\x50\x72\x65\x76\x69\x65\x77",
+            |decoder| {
+                field_join_link_preview =
+                    Some(EmbedJoinLinkViewJoinLinkPreviewUnion::decode_cbor(decoder)?);
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "joinLinkPreview" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_join_link_preview = Some(
-                        EmbedJoinLinkViewJoinLinkPreviewUnion::decode_cbor(&mut dec)?,
-                    );
+                b"joinLinkPreview" => {
+                    field_join_link_preview =
+                        Some(EmbedJoinLinkViewJoinLinkPreviewUnion::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -603,31 +593,21 @@ impl<'a> EmbedJoinLinkViewCborView<'a> {
         entries.try_field(
             b"\x6f\x6a\x6f\x69\x6e\x4c\x69\x6e\x6b\x50\x72\x65\x76\x69\x65\x77",
             |decoder| {
-                let value = decoder.decode()?;
-                let raw = crate::cbor::encode_value(&value)?;
-                let mut dec = crate::cbor::Decoder::new(&raw);
-                field_join_link_preview = Some(EmbedJoinLinkViewJoinLinkPreviewUnion::decode_cbor(
-                    &mut dec,
-                )?);
+                field_join_link_preview =
+                    Some(EmbedJoinLinkViewJoinLinkPreviewUnion::decode_cbor(decoder)?);
                 Ok(())
             },
         )?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"joinLinkPreview" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_join_link_preview = Some(
-                        EmbedJoinLinkViewJoinLinkPreviewUnion::decode_cbor(&mut dec)?,
-                    );
+                    field_join_link_preview =
+                        Some(EmbedJoinLinkViewJoinLinkPreviewUnion::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

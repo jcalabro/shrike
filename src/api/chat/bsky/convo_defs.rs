@@ -22,7 +22,7 @@ pub struct ConvoDefsConvoRef {
 
 impl ConvoDefsConvoRef {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(90);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -77,31 +77,36 @@ impl ConvoDefsConvoRef {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x64\x69\x64", |decoder| {
+            field_did = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "did" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_did = Some(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"did" => {
+                    field_did = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -217,15 +222,10 @@ impl<'a> ConvoDefsConvoRefCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x63\x64\x69\x64", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_did = Some(
-                    crate::syntax::Did::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_did = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
@@ -235,25 +235,18 @@ impl<'a> ConvoDefsConvoRefCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"did" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_did = Some(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_did = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 b"convoId" => {
                     field_convo_id = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -388,7 +381,7 @@ impl<'de> serde::Deserialize<'de> for ConvoDefsConvoViewKindUnion {
 
 impl ConvoDefsConvoViewKindUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -420,49 +413,30 @@ impl ConvoDefsConvoViewKindUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "chat.bsky.convo.defs#directConvo" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsDirectConvo::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsDirectConvo::decode_cbor(probe.into_decoder())?;
                 Ok(ConvoDefsConvoViewKindUnion::ConvoDefsDirectConvo(Box::new(
                     inner,
                 )))
             }
             "chat.bsky.convo.defs#groupConvo" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsGroupConvo::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsGroupConvo::decode_cbor(probe.into_decoder())?;
                 Ok(ConvoDefsConvoViewKindUnion::ConvoDefsGroupConvo(Box::new(
                     inner,
                 )))
             }
-            _ => Ok(ConvoDefsConvoViewKindUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ConvoDefsConvoViewKindUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
@@ -571,7 +545,7 @@ impl<'de> serde::Deserialize<'de> for ConvoDefsConvoViewLastMessageUnion {
 
 impl ConvoDefsConvoViewLastMessageUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -610,38 +584,16 @@ impl ConvoDefsConvoViewLastMessageUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "chat.bsky.convo.defs#messageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(ConvoDefsConvoViewLastMessageUnion::ConvoDefsMessageView(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#deletedMessageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsDeletedMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsDeletedMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsConvoViewLastMessageUnion::ConvoDefsDeletedMessageView(Box::new(
                         inner,
@@ -649,17 +601,19 @@ impl ConvoDefsConvoViewLastMessageUnion {
                 )
             }
             "chat.bsky.convo.defs#systemMessageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsSystemMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsSystemMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(ConvoDefsConvoViewLastMessageUnion::ConvoDefsSystemMessageView(Box::new(inner)))
             }
-            _ => Ok(ConvoDefsConvoViewLastMessageUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ConvoDefsConvoViewLastMessageUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
@@ -730,7 +684,7 @@ impl<'de> serde::Deserialize<'de> for ConvoDefsConvoViewLastReactionUnion {
 
 impl ConvoDefsConvoViewLastReactionUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -763,51 +717,33 @@ impl ConvoDefsConvoViewLastReactionUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "chat.bsky.convo.defs#messageAndReactionView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsMessageAndReactionView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsMessageAndReactionView::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsConvoViewLastReactionUnion::ConvoDefsMessageAndReactionView(Box::new(
                         inner,
                     )),
                 )
             }
-            _ => Ok(ConvoDefsConvoViewLastReactionUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ConvoDefsConvoViewLastReactionUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl ConvoDefsConvoView {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(159);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -961,98 +897,108 @@ impl ConvoDefsConvoView {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x62\x69\x64", |decoder| {
+            field_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x64\x6b\x69\x6e\x64", |decoder| {
+            field_kind = Some(ConvoDefsConvoViewKindUnion::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x6d\x75\x74\x65\x64", |decoder| {
+            field_muted = Some(decoder.bool()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x73\x74\x61\x74\x75\x73", |decoder| {
+            field_status = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x6d\x62\x65\x72\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_members.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_members.push(
+                    crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                );
+            }
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x6c\x61\x73\x74\x4d\x65\x73\x73\x61\x67\x65",
+            |decoder| {
+                field_last_message =
+                    Some(ConvoDefsConvoViewLastMessageUnion::decode_cbor(decoder)?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6b\x75\x6e\x72\x65\x61\x64\x43\x6f\x75\x6e\x74",
+            |decoder| {
+                field_unread_count = Some(decoder.i64()?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6c\x6c\x61\x73\x74\x52\x65\x61\x63\x74\x69\x6f\x6e",
+            |decoder| {
+                field_last_reaction =
+                    Some(ConvoDefsConvoViewLastReactionUnion::decode_cbor(decoder)?);
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "id" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                b"id" => {
+                    field_id = Some(decoder.text()?.to_owned());
+                }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
+                }
+                b"kind" => {
+                    field_kind = Some(ConvoDefsConvoViewKindUnion::decode_cbor(decoder)?);
+                }
+                b"muted" => {
+                    field_muted = Some(decoder.bool()?);
+                }
+                b"status" => {
+                    field_status = Some(decoder.text()?.to_owned());
+                }
+                b"members" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_members.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_members.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "kind" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_kind = Some(ConvoDefsConvoViewKindUnion::decode_cbor(&mut dec)?);
-                }
-                "muted" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_muted = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
-                }
-                "status" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_status = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "members" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_members.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "lastMessage" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
+                b"lastMessage" => {
                     field_last_message =
-                        Some(ConvoDefsConvoViewLastMessageUnion::decode_cbor(&mut dec)?);
+                        Some(ConvoDefsConvoViewLastMessageUnion::decode_cbor(decoder)?);
                 }
-                "unreadCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_unread_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_unread_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"unreadCount" => {
+                    field_unread_count = Some(decoder.i64()?);
                 }
-                "lastReaction" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
+                b"lastReaction" => {
                     field_last_reaction =
-                        Some(ConvoDefsConvoViewLastReactionUnion::decode_cbor(&mut dec)?);
+                        Some(ConvoDefsConvoViewLastReactionUnion::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1282,19 +1228,11 @@ impl<'a> ConvoDefsConvoViewCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x64\x6b\x69\x6e\x64", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_kind = Some(ConvoDefsConvoViewKindUnion::decode_cbor(&mut dec)?);
+            field_kind = Some(ConvoDefsConvoViewKindUnion::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(b"\x65\x6d\x75\x74\x65\x64", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Bool(b) = value {
-                field_muted = Some(b);
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-            }
+            field_muted = Some(decoder.bool()?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x73\x74\x61\x74\x75\x73", |decoder| {
@@ -1302,59 +1240,36 @@ impl<'a> ConvoDefsConvoViewCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x67\x6d\x65\x6d\x62\x65\x72\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_members.push(
-                        crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(item)?,
-                    );
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_members.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_members.push(
+                    crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                );
             }
             Ok(())
         })?;
         entries.try_field(
             b"\x6b\x6c\x61\x73\x74\x4d\x65\x73\x73\x61\x67\x65",
             |decoder| {
-                let value = decoder.decode()?;
-                let raw = crate::cbor::encode_value(&value)?;
-                let mut dec = crate::cbor::Decoder::new(&raw);
                 field_last_message =
-                    Some(ConvoDefsConvoViewLastMessageUnion::decode_cbor(&mut dec)?);
+                    Some(ConvoDefsConvoViewLastMessageUnion::decode_cbor(decoder)?);
                 Ok(())
             },
         )?;
         entries.try_field(
             b"\x6b\x75\x6e\x72\x65\x61\x64\x43\x6f\x75\x6e\x74",
             |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_unread_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_unread_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
+                field_unread_count = Some(decoder.i64()?);
                 Ok(())
             },
         )?;
         entries.try_field(
             b"\x6c\x6c\x61\x73\x74\x52\x65\x61\x63\x74\x69\x6f\x6e",
             |decoder| {
-                let value = decoder.decode()?;
-                let raw = crate::cbor::encode_value(&value)?;
-                let mut dec = crate::cbor::Decoder::new(&raw);
                 field_last_reaction =
-                    Some(ConvoDefsConvoViewLastReactionUnion::decode_cbor(&mut dec)?);
+                    Some(ConvoDefsConvoViewLastReactionUnion::decode_cbor(decoder)?);
                 Ok(())
             },
         )?;
@@ -1367,76 +1282,41 @@ impl<'a> ConvoDefsConvoViewCborView<'a> {
                     field_rev = Some(decoder.text()?);
                 }
                 b"kind" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_kind = Some(ConvoDefsConvoViewKindUnion::decode_cbor(&mut dec)?);
+                    field_kind = Some(ConvoDefsConvoViewKindUnion::decode_cbor(decoder)?);
                 }
                 b"muted" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_muted = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_muted = Some(decoder.bool()?);
                 }
                 b"status" => {
                     field_status = Some(decoder.text()?);
                 }
                 b"members" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_members.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_members.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_members.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 b"lastMessage" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
                     field_last_message =
-                        Some(ConvoDefsConvoViewLastMessageUnion::decode_cbor(&mut dec)?);
+                        Some(ConvoDefsConvoViewLastMessageUnion::decode_cbor(decoder)?);
                 }
                 b"unreadCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_unread_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_unread_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_unread_count = Some(decoder.i64()?);
                 }
                 b"lastReaction" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
                     field_last_reaction =
-                        Some(ConvoDefsConvoViewLastReactionUnion::decode_cbor(&mut dec)?);
+                        Some(ConvoDefsConvoViewLastReactionUnion::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -1487,7 +1367,7 @@ pub struct ConvoDefsDeletedMessageView {
 
 impl ConvoDefsDeletedMessageView {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(183);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1558,42 +1438,50 @@ impl ConvoDefsDeletedMessageView {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x62\x69\x64", |decoder| {
+            field_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x73\x65\x6e\x64\x65\x72", |decoder| {
+            field_sender = Some(ConvoDefsMessageViewSender::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x73\x65\x6e\x74\x41\x74", |decoder| {
+            field_sent_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "id" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"id" => {
+                    field_id = Some(decoder.text()?.to_owned());
                 }
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "sender" => {
+                b"sender" => {
                     field_sender = Some(ConvoDefsMessageViewSender::decode_cbor(decoder)?);
                 }
-                "sentAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_sent_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"sentAt" => {
+                    field_sent_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1775,11 +1663,9 @@ impl<'a> ConvoDefsDeletedMessageViewCborView<'a> {
                     );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -1821,7 +1707,7 @@ pub struct ConvoDefsDirectConvo {
 
 impl ConvoDefsDirectConvo {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(16);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1860,12 +1746,16 @@ impl ConvoDefsDirectConvo {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1946,11 +1836,9 @@ impl<'a> ConvoDefsDirectConvoCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -1999,7 +1887,7 @@ pub struct ConvoDefsGroupConvo {
 
 impl ConvoDefsGroupConvo {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(218);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -2139,133 +2027,98 @@ impl ConvoDefsGroupConvo {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x6e\x61\x6d\x65", |decoder| {
+            field_name = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x68\x6a\x6f\x69\x6e\x4c\x69\x6e\x6b", |decoder| {
+            field_join_link = Some(crate::api::chat::bsky::GroupDefsJoinLinkView::decode_cbor(
+                decoder,
+            )?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x63\x72\x65\x61\x74\x65\x64\x41\x74", |decoder| {
+            field_created_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x6c\x6f\x63\x6b\x53\x74\x61\x74\x75\x73", |decoder| {
+            field_lock_status = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x6d\x65\x6d\x62\x65\x72\x43\x6f\x75\x6e\x74",
+            |decoder| {
+                field_member_count = Some(decoder.i64()?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6b\x6d\x65\x6d\x62\x65\x72\x4c\x69\x6d\x69\x74",
+            |decoder| {
+                field_member_limit = Some(decoder.i64()?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x70\x6a\x6f\x69\x6e\x52\x65\x71\x75\x65\x73\x74\x43\x6f\x75\x6e\x74",
+            |decoder| {
+                field_join_request_count = Some(decoder.i64()?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(b"\x76\x75\x6e\x72\x65\x61\x64\x4a\x6f\x69\x6e\x52\x65\x71\x75\x65\x73\x74\x43\x6f\x75\x6e\x74", |decoder| {
+            field_unread_join_request_count = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x78\x1c\x6c\x6f\x63\x6b\x53\x74\x61\x74\x75\x73\x4d\x6f\x64\x65\x72\x61\x74\x69\x6f\x6e\x4f\x76\x65\x72\x72\x69\x64\x65", |decoder| {
+            field_lock_status_moderation_override = Some(decoder.bool()?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "name" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_name = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"name" => {
+                    field_name = Some(decoder.text()?.to_owned());
                 }
-                "joinLink" => {
+                b"joinLink" => {
                     field_join_link = Some(
                         crate::api::chat::bsky::GroupDefsJoinLinkView::decode_cbor(decoder)?,
                     );
                 }
-                "createdAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_created_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"createdAt" => {
+                    field_created_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "lockStatus" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_lock_status = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"lockStatus" => {
+                    field_lock_status = Some(decoder.text()?.to_owned());
                 }
-                "memberCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_member_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_member_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"memberCount" => {
+                    field_member_count = Some(decoder.i64()?);
                 }
-                "memberLimit" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_member_limit = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_member_limit = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"memberLimit" => {
+                    field_member_limit = Some(decoder.i64()?);
                 }
-                "joinRequestCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_join_request_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_join_request_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"joinRequestCount" => {
+                    field_join_request_count = Some(decoder.i64()?);
                 }
-                "unreadJoinRequestCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_unread_join_request_count =
-                                Some(i64::try_from(n).map_err(|_| {
-                                    crate::cbor::CborError::InvalidCbor(
-                                        "integer out of i64 range".into(),
-                                    )
-                                })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_unread_join_request_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"unreadJoinRequestCount" => {
+                    field_unread_join_request_count = Some(decoder.i64()?);
                 }
-                "lockStatusModerationOverride" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_lock_status_moderation_override = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                b"lockStatusModerationOverride" => {
+                    field_lock_status_moderation_override = Some(decoder.bool()?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -2553,85 +2406,30 @@ impl<'a> ConvoDefsGroupConvoCborView<'a> {
         entries.try_field(
             b"\x6b\x6d\x65\x6d\x62\x65\x72\x43\x6f\x75\x6e\x74",
             |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_member_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_member_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
+                field_member_count = Some(decoder.i64()?);
                 Ok(())
             },
         )?;
         entries.try_field(
             b"\x6b\x6d\x65\x6d\x62\x65\x72\x4c\x69\x6d\x69\x74",
             |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_member_limit = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_member_limit = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
+                field_member_limit = Some(decoder.i64()?);
                 Ok(())
             },
         )?;
         entries.try_field(
             b"\x70\x6a\x6f\x69\x6e\x52\x65\x71\x75\x65\x73\x74\x43\x6f\x75\x6e\x74",
             |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_join_request_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_join_request_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
+                field_join_request_count = Some(decoder.i64()?);
                 Ok(())
             },
         )?;
         entries.try_field(b"\x76\x75\x6e\x72\x65\x61\x64\x4a\x6f\x69\x6e\x52\x65\x71\x75\x65\x73\x74\x43\x6f\x75\x6e\x74", |decoder| {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => { field_unread_join_request_count = Some(i64::try_from(n).map_err(|_| crate::cbor::CborError::InvalidCbor("integer out of i64 range".into()))?); }
-                        crate::cbor::Value::Signed(n) => { field_unread_join_request_count = Some(n); }
-                        _ => return Err(crate::cbor::CborError::InvalidCbor("expected integer".into())),
-                    }
+                    field_unread_join_request_count = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(b"\x78\x1c\x6c\x6f\x63\x6b\x53\x74\x61\x74\x75\x73\x4d\x6f\x64\x65\x72\x61\x74\x69\x6f\x6e\x4f\x76\x65\x72\x72\x69\x64\x65", |decoder| {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_lock_status_moderation_override = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_lock_status_moderation_override = Some(decoder.bool()?);
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
@@ -2656,100 +2454,24 @@ impl<'a> ConvoDefsGroupConvoCborView<'a> {
                     field_lock_status = Some(decoder.text()?);
                 }
                 b"memberCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_member_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_member_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_member_count = Some(decoder.i64()?);
                 }
                 b"memberLimit" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_member_limit = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_member_limit = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_member_limit = Some(decoder.i64()?);
                 }
                 b"joinRequestCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_join_request_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_join_request_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_join_request_count = Some(decoder.i64()?);
                 }
                 b"unreadJoinRequestCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_unread_join_request_count =
-                                Some(i64::try_from(n).map_err(|_| {
-                                    crate::cbor::CborError::InvalidCbor(
-                                        "integer out of i64 range".into(),
-                                    )
-                                })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_unread_join_request_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_unread_join_request_count = Some(decoder.i64()?);
                 }
                 b"lockStatusModerationOverride" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_lock_status_moderation_override = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_lock_status_moderation_override = Some(decoder.bool()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -2806,7 +2528,7 @@ pub struct ConvoDefsLogAcceptConvo {
 
 impl ConvoDefsLogAcceptConvo {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(84);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -2861,28 +2583,30 @@ impl ConvoDefsLogAcceptConvo {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -3011,11 +2735,9 @@ impl<'a> ConvoDefsLogAcceptConvoCborView<'a> {
                     field_convo_id = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -3058,7 +2780,7 @@ pub struct ConvoDefsLogAddMember {
 
 impl ConvoDefsLogAddMember {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(188);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -3138,45 +2860,65 @@ impl ConvoDefsLogAddMember {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
+                b"message" => {
                     field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
                 }
-                "relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"relatedProfiles" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -3337,17 +3079,15 @@ impl<'a> ConvoDefsLogAddMemberCborView<'a> {
         entries.try_field(
             b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_related_profiles.push(
-                            crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
                 }
                 Ok(())
             },
@@ -3364,25 +3104,21 @@ impl<'a> ConvoDefsLogAddMemberCborView<'a> {
                     field_message = Some(ConvoDefsSystemMessageViewCborView::decode_cbor(decoder)?);
                 }
                 b"relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -3512,7 +3248,7 @@ impl<'de> serde::Deserialize<'de> for ConvoDefsLogAddReactionMessageUnion {
 
 impl ConvoDefsLogAddReactionMessageUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -3548,58 +3284,39 @@ impl ConvoDefsLogAddReactionMessageUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "chat.bsky.convo.defs#messageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(ConvoDefsLogAddReactionMessageUnion::ConvoDefsMessageView(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#deletedMessageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsDeletedMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsDeletedMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsLogAddReactionMessageUnion::ConvoDefsDeletedMessageView(Box::new(
                         inner,
                     )),
                 )
             }
-            _ => Ok(ConvoDefsLogAddReactionMessageUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ConvoDefsLogAddReactionMessageUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl ConvoDefsLogAddReaction {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(261);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -3692,52 +3409,73 @@ impl ConvoDefsLogAddReaction {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsLogAddReactionMessageUnion::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x68\x72\x65\x61\x63\x74\x69\x6f\x6e", |decoder| {
+            field_reaction = Some(ConvoDefsReactionView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
+                b"message" => {
                     field_message =
-                        Some(ConvoDefsLogAddReactionMessageUnion::decode_cbor(&mut dec)?);
+                        Some(ConvoDefsLogAddReactionMessageUnion::decode_cbor(decoder)?);
                 }
-                "reaction" => {
+                b"reaction" => {
                     field_reaction = Some(ConvoDefsReactionView::decode_cbor(decoder)?);
                 }
-                "relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"relatedProfiles" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -3908,10 +3646,7 @@ impl<'a> ConvoDefsLogAddReactionCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_message = Some(ConvoDefsLogAddReactionMessageUnion::decode_cbor(&mut dec)?);
+            field_message = Some(ConvoDefsLogAddReactionMessageUnion::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(b"\x68\x72\x65\x61\x63\x74\x69\x6f\x6e", |decoder| {
@@ -3921,17 +3656,15 @@ impl<'a> ConvoDefsLogAddReactionCborView<'a> {
         entries.try_field(
             b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_related_profiles.push(
-                            crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
                 }
                 Ok(())
             },
@@ -3945,35 +3678,28 @@ impl<'a> ConvoDefsLogAddReactionCborView<'a> {
                     field_convo_id = Some(decoder.text()?);
                 }
                 b"message" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
                     field_message =
-                        Some(ConvoDefsLogAddReactionMessageUnion::decode_cbor(&mut dec)?);
+                        Some(ConvoDefsLogAddReactionMessageUnion::decode_cbor(decoder)?);
                 }
                 b"reaction" => {
                     field_reaction = Some(ConvoDefsReactionViewCborView::decode_cbor(decoder)?);
                 }
                 b"relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -4020,7 +3746,7 @@ pub struct ConvoDefsLogApproveJoinRequest {
 
 impl ConvoDefsLogApproveJoinRequest {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(155);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -4083,33 +3809,40 @@ impl ConvoDefsLogApproveJoinRequest {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6d\x65\x6d\x62\x65\x72", |decoder| {
+            field_member =
+                Some(crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "member" => {
+                b"member" => {
                     field_member = Some(
                         crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(decoder)?,
                     );
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -4268,11 +4001,9 @@ impl<'a> ConvoDefsLogApproveJoinRequestCborView<'a> {
                     field_convo_id = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -4313,7 +4044,7 @@ pub struct ConvoDefsLogBeginConvo {
 
 impl ConvoDefsLogBeginConvo {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(84);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -4368,28 +4099,30 @@ impl ConvoDefsLogBeginConvo {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -4518,11 +4251,9 @@ impl<'a> ConvoDefsLogBeginConvoCborView<'a> {
                     field_convo_id = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -4562,7 +4293,7 @@ pub struct ConvoDefsLogCreateJoinLink {
 
 impl ConvoDefsLogCreateJoinLink {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(156);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -4625,31 +4356,37 @@ impl ConvoDefsLogCreateJoinLink {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
+                b"message" => {
                     field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -4798,11 +4535,9 @@ impl<'a> ConvoDefsLogCreateJoinLinkCborView<'a> {
                     field_message = Some(ConvoDefsSystemMessageViewCborView::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -4930,7 +4665,7 @@ impl<'de> serde::Deserialize<'de> for ConvoDefsLogCreateMessageMessageUnion {
 
 impl ConvoDefsLogCreateMessageMessageUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -4966,58 +4701,39 @@ impl ConvoDefsLogCreateMessageMessageUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "chat.bsky.convo.defs#messageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(ConvoDefsLogCreateMessageMessageUnion::ConvoDefsMessageView(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#deletedMessageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsDeletedMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsDeletedMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsLogCreateMessageMessageUnion::ConvoDefsDeletedMessageView(Box::new(
                         inner,
                     )),
                 )
             }
-            _ => Ok(ConvoDefsLogCreateMessageMessageUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ConvoDefsLogCreateMessageMessageUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl ConvoDefsLogCreateMessage {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(188);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -5102,50 +4818,66 @@ impl ConvoDefsLogCreateMessage {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsLogCreateMessageMessageUnion::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_message = Some(ConvoDefsLogCreateMessageMessageUnion::decode_cbor(
-                        &mut dec,
-                    )?);
+                b"message" => {
+                    field_message =
+                        Some(ConvoDefsLogCreateMessageMessageUnion::decode_cbor(decoder)?);
                 }
-                "relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"relatedProfiles" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -5304,28 +5036,21 @@ impl<'a> ConvoDefsLogCreateMessageCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_message = Some(ConvoDefsLogCreateMessageMessageUnion::decode_cbor(
-                &mut dec,
-            )?);
+            field_message = Some(ConvoDefsLogCreateMessageMessageUnion::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(
             b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_related_profiles.push(
-                            crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
                 }
                 Ok(())
             },
@@ -5339,33 +5064,25 @@ impl<'a> ConvoDefsLogCreateMessageCborView<'a> {
                     field_convo_id = Some(decoder.text()?);
                 }
                 b"message" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_message = Some(ConvoDefsLogCreateMessageMessageUnion::decode_cbor(
-                        &mut dec,
-                    )?);
+                    field_message =
+                        Some(ConvoDefsLogCreateMessageMessageUnion::decode_cbor(decoder)?);
                 }
                 b"relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -5491,7 +5208,7 @@ impl<'de> serde::Deserialize<'de> for ConvoDefsLogDeleteMessageMessageUnion {
 
 impl ConvoDefsLogDeleteMessageMessageUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -5527,58 +5244,39 @@ impl ConvoDefsLogDeleteMessageMessageUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "chat.bsky.convo.defs#messageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(ConvoDefsLogDeleteMessageMessageUnion::ConvoDefsMessageView(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#deletedMessageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsDeletedMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsDeletedMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsLogDeleteMessageMessageUnion::ConvoDefsDeletedMessageView(Box::new(
                         inner,
                     )),
                 )
             }
-            _ => Ok(ConvoDefsLogDeleteMessageMessageUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ConvoDefsLogDeleteMessageMessageUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl ConvoDefsLogDeleteMessage {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(156);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -5641,36 +5339,38 @@ impl ConvoDefsLogDeleteMessage {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsLogDeleteMessageMessageUnion::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_message = Some(ConvoDefsLogDeleteMessageMessageUnion::decode_cbor(
-                        &mut dec,
-                    )?);
+                b"message" => {
+                    field_message =
+                        Some(ConvoDefsLogDeleteMessageMessageUnion::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -5808,12 +5508,7 @@ impl<'a> ConvoDefsLogDeleteMessageCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_message = Some(ConvoDefsLogDeleteMessageMessageUnion::decode_cbor(
-                &mut dec,
-            )?);
+            field_message = Some(ConvoDefsLogDeleteMessageMessageUnion::decode_cbor(decoder)?);
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
@@ -5825,19 +5520,13 @@ impl<'a> ConvoDefsLogDeleteMessageCborView<'a> {
                     field_convo_id = Some(decoder.text()?);
                 }
                 b"message" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_message = Some(ConvoDefsLogDeleteMessageMessageUnion::decode_cbor(
-                        &mut dec,
-                    )?);
+                    field_message =
+                        Some(ConvoDefsLogDeleteMessageMessageUnion::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -5880,7 +5569,7 @@ pub struct ConvoDefsLogDisableJoinLink {
 
 impl ConvoDefsLogDisableJoinLink {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(156);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -5943,31 +5632,37 @@ impl ConvoDefsLogDisableJoinLink {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
+                b"message" => {
                     field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -6116,11 +5811,9 @@ impl<'a> ConvoDefsLogDisableJoinLinkCborView<'a> {
                     field_message = Some(ConvoDefsSystemMessageViewCborView::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -6163,7 +5856,7 @@ pub struct ConvoDefsLogEditGroup {
 
 impl ConvoDefsLogEditGroup {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(156);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -6226,31 +5919,37 @@ impl ConvoDefsLogEditGroup {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
+                b"message" => {
                     field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -6399,11 +6098,9 @@ impl<'a> ConvoDefsLogEditGroupCborView<'a> {
                     field_message = Some(ConvoDefsSystemMessageViewCborView::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -6446,7 +6143,7 @@ pub struct ConvoDefsLogEditJoinLink {
 
 impl ConvoDefsLogEditJoinLink {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(156);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -6509,31 +6206,37 @@ impl ConvoDefsLogEditJoinLink {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
+                b"message" => {
                     field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -6682,11 +6385,9 @@ impl<'a> ConvoDefsLogEditJoinLinkCborView<'a> {
                     field_message = Some(ConvoDefsSystemMessageViewCborView::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -6729,7 +6430,7 @@ pub struct ConvoDefsLogEnableJoinLink {
 
 impl ConvoDefsLogEnableJoinLink {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(156);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -6792,31 +6493,37 @@ impl ConvoDefsLogEnableJoinLink {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
+                b"message" => {
                     field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -6965,11 +6672,9 @@ impl<'a> ConvoDefsLogEnableJoinLinkCborView<'a> {
                     field_message = Some(ConvoDefsSystemMessageViewCborView::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -7012,7 +6717,7 @@ pub struct ConvoDefsLogIncomingJoinRequest {
 
 impl ConvoDefsLogIncomingJoinRequest {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(155);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -7075,33 +6780,40 @@ impl ConvoDefsLogIncomingJoinRequest {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6d\x65\x6d\x62\x65\x72", |decoder| {
+            field_member =
+                Some(crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "member" => {
+                b"member" => {
                     field_member = Some(
                         crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(decoder)?,
                     );
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -7260,11 +6972,9 @@ impl<'a> ConvoDefsLogIncomingJoinRequestCborView<'a> {
                     field_convo_id = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -7305,7 +7015,7 @@ pub struct ConvoDefsLogLeaveConvo {
 
 impl ConvoDefsLogLeaveConvo {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(84);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -7360,28 +7070,30 @@ impl ConvoDefsLogLeaveConvo {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -7510,11 +7222,9 @@ impl<'a> ConvoDefsLogLeaveConvoCborView<'a> {
                     field_convo_id = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -7557,7 +7267,7 @@ pub struct ConvoDefsLogLockConvo {
 
 impl ConvoDefsLogLockConvo {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(188);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -7637,45 +7347,65 @@ impl ConvoDefsLogLockConvo {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
+                b"message" => {
                     field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
                 }
-                "relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"relatedProfiles" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -7836,17 +7566,15 @@ impl<'a> ConvoDefsLogLockConvoCborView<'a> {
         entries.try_field(
             b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_related_profiles.push(
-                            crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
                 }
                 Ok(())
             },
@@ -7863,25 +7591,21 @@ impl<'a> ConvoDefsLogLockConvoCborView<'a> {
                     field_message = Some(ConvoDefsSystemMessageViewCborView::decode_cbor(decoder)?);
                 }
                 b"relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -7928,7 +7652,7 @@ pub struct ConvoDefsLogLockConvoPermanently {
 
 impl ConvoDefsLogLockConvoPermanently {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(188);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -8008,45 +7732,65 @@ impl ConvoDefsLogLockConvoPermanently {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
+                b"message" => {
                     field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
                 }
-                "relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"relatedProfiles" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -8207,17 +7951,15 @@ impl<'a> ConvoDefsLogLockConvoPermanentlyCborView<'a> {
         entries.try_field(
             b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_related_profiles.push(
-                            crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
                 }
                 Ok(())
             },
@@ -8234,25 +7976,21 @@ impl<'a> ConvoDefsLogLockConvoPermanentlyCborView<'a> {
                     field_message = Some(ConvoDefsSystemMessageViewCborView::decode_cbor(decoder)?);
                 }
                 b"relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -8299,7 +8037,7 @@ pub struct ConvoDefsLogMemberJoin {
 
 impl ConvoDefsLogMemberJoin {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(188);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -8379,45 +8117,65 @@ impl ConvoDefsLogMemberJoin {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
+                b"message" => {
                     field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
                 }
-                "relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"relatedProfiles" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -8578,17 +8336,15 @@ impl<'a> ConvoDefsLogMemberJoinCborView<'a> {
         entries.try_field(
             b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_related_profiles.push(
-                            crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
                 }
                 Ok(())
             },
@@ -8605,25 +8361,21 @@ impl<'a> ConvoDefsLogMemberJoinCborView<'a> {
                     field_message = Some(ConvoDefsSystemMessageViewCborView::decode_cbor(decoder)?);
                 }
                 b"relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -8670,7 +8422,7 @@ pub struct ConvoDefsLogMemberLeave {
 
 impl ConvoDefsLogMemberLeave {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(188);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -8750,45 +8502,65 @@ impl ConvoDefsLogMemberLeave {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
+                b"message" => {
                     field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
                 }
-                "relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"relatedProfiles" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -8949,17 +8721,15 @@ impl<'a> ConvoDefsLogMemberLeaveCborView<'a> {
         entries.try_field(
             b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_related_profiles.push(
-                            crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
                 }
                 Ok(())
             },
@@ -8976,25 +8746,21 @@ impl<'a> ConvoDefsLogMemberLeaveCborView<'a> {
                     field_message = Some(ConvoDefsSystemMessageViewCborView::decode_cbor(decoder)?);
                 }
                 b"relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -9036,7 +8802,7 @@ pub struct ConvoDefsLogMuteConvo {
 
 impl ConvoDefsLogMuteConvo {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(84);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -9091,28 +8857,30 @@ impl ConvoDefsLogMuteConvo {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -9241,11 +9009,9 @@ impl<'a> ConvoDefsLogMuteConvoCborView<'a> {
                     field_convo_id = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -9283,7 +9049,7 @@ pub struct ConvoDefsLogOutgoingJoinRequest {
 
 impl ConvoDefsLogOutgoingJoinRequest {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(84);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -9338,28 +9104,30 @@ impl ConvoDefsLogOutgoingJoinRequest {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -9488,11 +9256,9 @@ impl<'a> ConvoDefsLogOutgoingJoinRequestCborView<'a> {
                     field_convo_id = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -9629,7 +9395,7 @@ impl<'de> serde::Deserialize<'de> for ConvoDefsLogReadConvoMessageUnion {
 
 impl ConvoDefsLogReadConvoMessageUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -9668,59 +9434,39 @@ impl ConvoDefsLogReadConvoMessageUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "chat.bsky.convo.defs#messageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(ConvoDefsLogReadConvoMessageUnion::ConvoDefsMessageView(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#deletedMessageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsDeletedMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsDeletedMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(ConvoDefsLogReadConvoMessageUnion::ConvoDefsDeletedMessageView(Box::new(inner)))
             }
             "chat.bsky.convo.defs#systemMessageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsSystemMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsSystemMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(ConvoDefsLogReadConvoMessageUnion::ConvoDefsSystemMessageView(Box::new(inner)))
             }
-            _ => Ok(ConvoDefsLogReadConvoMessageUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ConvoDefsLogReadConvoMessageUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl ConvoDefsLogReadConvo {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(156);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -9783,34 +9529,37 @@ impl ConvoDefsLogReadConvo {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsLogReadConvoMessageUnion::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_message = Some(ConvoDefsLogReadConvoMessageUnion::decode_cbor(&mut dec)?);
+                b"message" => {
+                    field_message = Some(ConvoDefsLogReadConvoMessageUnion::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -9946,10 +9695,7 @@ impl<'a> ConvoDefsLogReadConvoCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_message = Some(ConvoDefsLogReadConvoMessageUnion::decode_cbor(&mut dec)?);
+            field_message = Some(ConvoDefsLogReadConvoMessageUnion::decode_cbor(decoder)?);
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
@@ -9961,17 +9707,12 @@ impl<'a> ConvoDefsLogReadConvoCborView<'a> {
                     field_convo_id = Some(decoder.text()?);
                 }
                 b"message" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_message = Some(ConvoDefsLogReadConvoMessageUnion::decode_cbor(&mut dec)?);
+                    field_message = Some(ConvoDefsLogReadConvoMessageUnion::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -10012,7 +9753,7 @@ pub struct ConvoDefsLogReadJoinRequests {
 
 impl ConvoDefsLogReadJoinRequests {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(84);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -10067,28 +9808,30 @@ impl ConvoDefsLogReadJoinRequests {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -10217,11 +9960,9 @@ impl<'a> ConvoDefsLogReadJoinRequestsCborView<'a> {
                     field_convo_id = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -10366,7 +10107,7 @@ impl<'de> serde::Deserialize<'de> for ConvoDefsLogReadMessageMessageUnion {
 
 impl ConvoDefsLogReadMessageMessageUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -10405,38 +10146,16 @@ impl ConvoDefsLogReadMessageMessageUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "chat.bsky.convo.defs#messageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(ConvoDefsLogReadMessageMessageUnion::ConvoDefsMessageView(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#deletedMessageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsDeletedMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsDeletedMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsLogReadMessageMessageUnion::ConvoDefsDeletedMessageView(Box::new(
                         inner,
@@ -10444,28 +10163,30 @@ impl ConvoDefsLogReadMessageMessageUnion {
                 )
             }
             "chat.bsky.convo.defs#systemMessageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsSystemMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsSystemMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsLogReadMessageMessageUnion::ConvoDefsSystemMessageView(Box::new(
                         inner,
                     )),
                 )
             }
-            _ => Ok(ConvoDefsLogReadMessageMessageUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ConvoDefsLogReadMessageMessageUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl ConvoDefsLogReadMessage {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(156);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -10528,35 +10249,38 @@ impl ConvoDefsLogReadMessage {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsLogReadMessageMessageUnion::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
+                b"message" => {
                     field_message =
-                        Some(ConvoDefsLogReadMessageMessageUnion::decode_cbor(&mut dec)?);
+                        Some(ConvoDefsLogReadMessageMessageUnion::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -10693,10 +10417,7 @@ impl<'a> ConvoDefsLogReadMessageCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_message = Some(ConvoDefsLogReadMessageMessageUnion::decode_cbor(&mut dec)?);
+            field_message = Some(ConvoDefsLogReadMessageMessageUnion::decode_cbor(decoder)?);
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
@@ -10708,18 +10429,13 @@ impl<'a> ConvoDefsLogReadMessageCborView<'a> {
                     field_convo_id = Some(decoder.text()?);
                 }
                 b"message" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
                     field_message =
-                        Some(ConvoDefsLogReadMessageMessageUnion::decode_cbor(&mut dec)?);
+                        Some(ConvoDefsLogReadMessageMessageUnion::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -10762,7 +10478,7 @@ pub struct ConvoDefsLogRejectJoinRequest {
 
 impl ConvoDefsLogRejectJoinRequest {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(155);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -10825,33 +10541,40 @@ impl ConvoDefsLogRejectJoinRequest {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6d\x65\x6d\x62\x65\x72", |decoder| {
+            field_member =
+                Some(crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "member" => {
+                b"member" => {
                     field_member = Some(
                         crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(decoder)?,
                     );
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -11010,11 +10733,9 @@ impl<'a> ConvoDefsLogRejectJoinRequestCborView<'a> {
                     field_convo_id = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -11060,7 +10781,7 @@ pub struct ConvoDefsLogRemoveMember {
 
 impl ConvoDefsLogRemoveMember {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(188);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -11140,45 +10861,65 @@ impl ConvoDefsLogRemoveMember {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
+                b"message" => {
                     field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
                 }
-                "relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"relatedProfiles" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -11339,17 +11080,15 @@ impl<'a> ConvoDefsLogRemoveMemberCborView<'a> {
         entries.try_field(
             b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_related_profiles.push(
-                            crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
                 }
                 Ok(())
             },
@@ -11366,25 +11105,21 @@ impl<'a> ConvoDefsLogRemoveMemberCborView<'a> {
                     field_message = Some(ConvoDefsSystemMessageViewCborView::decode_cbor(decoder)?);
                 }
                 b"relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -11512,7 +11247,7 @@ impl<'de> serde::Deserialize<'de> for ConvoDefsLogRemoveReactionMessageUnion {
 
 impl ConvoDefsLogRemoveReactionMessageUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -11548,56 +11283,37 @@ impl ConvoDefsLogRemoveReactionMessageUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "chat.bsky.convo.defs#messageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(ConvoDefsLogRemoveReactionMessageUnion::ConvoDefsMessageView(Box::new(inner)))
             }
             "chat.bsky.convo.defs#deletedMessageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsDeletedMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsDeletedMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsLogRemoveReactionMessageUnion::ConvoDefsDeletedMessageView(Box::new(
                         inner,
                     )),
                 )
             }
-            _ => Ok(ConvoDefsLogRemoveReactionMessageUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ConvoDefsLogRemoveReactionMessageUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl ConvoDefsLogRemoveReaction {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(261);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -11690,53 +11406,76 @@ impl ConvoDefsLogRemoveReaction {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsLogRemoveReactionMessageUnion::decode_cbor(
+                decoder,
+            )?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x68\x72\x65\x61\x63\x74\x69\x6f\x6e", |decoder| {
+            field_reaction = Some(ConvoDefsReactionView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
+                b"message" => {
                     field_message = Some(ConvoDefsLogRemoveReactionMessageUnion::decode_cbor(
-                        &mut dec,
+                        decoder,
                     )?);
                 }
-                "reaction" => {
+                b"reaction" => {
                     field_reaction = Some(ConvoDefsReactionView::decode_cbor(decoder)?);
                 }
-                "relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"relatedProfiles" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -11908,11 +11647,8 @@ impl<'a> ConvoDefsLogRemoveReactionCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
             field_message = Some(ConvoDefsLogRemoveReactionMessageUnion::decode_cbor(
-                &mut dec,
+                decoder,
             )?);
             Ok(())
         })?;
@@ -11923,17 +11659,15 @@ impl<'a> ConvoDefsLogRemoveReactionCborView<'a> {
         entries.try_field(
             b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_related_profiles.push(
-                            crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
                 }
                 Ok(())
             },
@@ -11947,36 +11681,29 @@ impl<'a> ConvoDefsLogRemoveReactionCborView<'a> {
                     field_convo_id = Some(decoder.text()?);
                 }
                 b"message" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
                     field_message = Some(ConvoDefsLogRemoveReactionMessageUnion::decode_cbor(
-                        &mut dec,
+                        decoder,
                     )?);
                 }
                 b"reaction" => {
                     field_reaction = Some(ConvoDefsReactionViewCborView::decode_cbor(decoder)?);
                 }
                 b"relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -12026,7 +11753,7 @@ pub struct ConvoDefsLogUnlockConvo {
 
 impl ConvoDefsLogUnlockConvo {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(188);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -12106,45 +11833,65 @@ impl ConvoDefsLogUnlockConvo {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
+                b"message" => {
                     field_message = Some(ConvoDefsSystemMessageView::decode_cbor(decoder)?);
                 }
-                "relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"relatedProfiles" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -12305,17 +12052,15 @@ impl<'a> ConvoDefsLogUnlockConvoCborView<'a> {
         entries.try_field(
             b"\x6f\x72\x65\x6c\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_related_profiles.push(
-                            crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_related_profiles.push(
+                        crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                            arr.decoder,
+                        )?,
+                    );
                 }
                 Ok(())
             },
@@ -12332,25 +12077,21 @@ impl<'a> ConvoDefsLogUnlockConvoCborView<'a> {
                     field_message = Some(ConvoDefsSystemMessageViewCborView::decode_cbor(decoder)?);
                 }
                 b"relatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_related_profiles.push(
-                                crate::api::chat::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_related_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_related_profiles.push(
+                            crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -12392,7 +12133,7 @@ pub struct ConvoDefsLogUnmuteConvo {
 
 impl ConvoDefsLogUnmuteConvo {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(84);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -12447,28 +12188,30 @@ impl ConvoDefsLogUnmuteConvo {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -12597,11 +12340,9 @@ impl<'a> ConvoDefsLogUnmuteConvoCborView<'a> {
                     field_convo_id = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -12641,7 +12382,7 @@ pub struct ConvoDefsLogWithdrawIncomingJoinRequest {
 
 impl ConvoDefsLogWithdrawIncomingJoinRequest {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(155);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -12704,33 +12445,40 @@ impl ConvoDefsLogWithdrawIncomingJoinRequest {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6d\x65\x6d\x62\x65\x72", |decoder| {
+            field_member =
+                Some(crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "member" => {
+                b"member" => {
                     field_member = Some(
                         crate::api::chat::bsky::ActorDefsProfileViewBasic::decode_cbor(decoder)?,
                     );
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -12891,11 +12639,9 @@ impl<'a> ConvoDefsLogWithdrawIncomingJoinRequestCborView<'a> {
                     field_convo_id = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -12936,7 +12682,7 @@ pub struct ConvoDefsLogWithdrawOutgoingJoinRequest {
 
 impl ConvoDefsLogWithdrawOutgoingJoinRequest {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(84);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -12991,28 +12737,30 @@ impl ConvoDefsLogWithdrawOutgoingJoinRequest {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -13143,11 +12891,9 @@ impl<'a> ConvoDefsLogWithdrawOutgoingJoinRequestCborView<'a> {
                     field_convo_id = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -13185,7 +12931,7 @@ pub struct ConvoDefsMessageAndReactionView {
 
 impl ConvoDefsMessageAndReactionView {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(161);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -13240,18 +12986,30 @@ impl ConvoDefsMessageAndReactionView {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(ConvoDefsMessageView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x68\x72\x65\x61\x63\x74\x69\x6f\x6e", |decoder| {
+            field_reaction = Some(ConvoDefsReactionView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "message" => {
+                b"message" => {
                     field_message = Some(ConvoDefsMessageView::decode_cbor(decoder)?);
                 }
-                "reaction" => {
+                b"reaction" => {
                     field_reaction = Some(ConvoDefsReactionView::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -13372,11 +13130,9 @@ impl<'a> ConvoDefsMessageAndReactionViewCborView<'a> {
                     field_reaction = Some(ConvoDefsReactionViewCborView::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -13412,7 +13168,7 @@ pub struct ConvoDefsMessageBeforeUserJoinedGroupView {
 
 impl ConvoDefsMessageBeforeUserJoinedGroupView {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(16);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -13451,12 +13207,16 @@ impl ConvoDefsMessageBeforeUserJoinedGroupView {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -13539,11 +13299,9 @@ impl<'a> ConvoDefsMessageBeforeUserJoinedGroupViewCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -13661,7 +13419,7 @@ impl<'de> serde::Deserialize<'de> for ConvoDefsMessageInputEmbedUnion {
 
 impl ConvoDefsMessageInputEmbedUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -13693,56 +13451,38 @@ impl ConvoDefsMessageInputEmbedUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "app.bsky.embed.record" | "app.bsky.embed.record#main" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::app::bsky::EmbedRecord::decode_cbor(&mut dec)?;
+                let inner = crate::api::app::bsky::EmbedRecord::decode_cbor(probe.into_decoder())?;
                 Ok(ConvoDefsMessageInputEmbedUnion::EmbedRecord(Box::new(
                     inner,
                 )))
             }
             "chat.bsky.embed.joinLink" | "chat.bsky.embed.joinLink#main" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::chat::bsky::EmbedJoinLink::decode_cbor(&mut dec)?;
+                let inner =
+                    crate::api::chat::bsky::EmbedJoinLink::decode_cbor(probe.into_decoder())?;
                 Ok(ConvoDefsMessageInputEmbedUnion::EmbedJoinLink(Box::new(
                     inner,
                 )))
             }
-            _ => Ok(ConvoDefsMessageInputEmbedUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ConvoDefsMessageInputEmbedUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl ConvoDefsMessageInput {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(81);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -13844,40 +13584,58 @@ impl ConvoDefsMessageInput {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x74\x65\x78\x74", |decoder| {
+            field_text = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x65\x6d\x62\x65\x64", |decoder| {
+            field_embed = Some(ConvoDefsMessageInputEmbedUnion::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x66\x61\x63\x65\x74\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_facets.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_facets.push(crate::api::app::bsky::RichtextFacet::decode_cbor(
+                    arr.decoder,
+                )?);
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x72\x65\x70\x6c\x79\x54\x6f", |decoder| {
+            field_reply_to = Some(ConvoDefsReplyRef::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "text" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_text = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                b"text" => {
+                    field_text = Some(decoder.text()?.to_owned());
+                }
+                b"embed" => {
+                    field_embed = Some(ConvoDefsMessageInputEmbedUnion::decode_cbor(decoder)?);
+                }
+                b"facets" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_facets.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_facets.push(crate::api::app::bsky::RichtextFacet::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
-                "embed" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_embed = Some(ConvoDefsMessageInputEmbedUnion::decode_cbor(&mut dec)?);
-                }
-                "facets" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_facets
-                                .push(crate::api::app::bsky::RichtextFacet::from_cbor_value(item)?);
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "replyTo" => {
+                b"replyTo" => {
                     field_reply_to = Some(ConvoDefsReplyRef::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -14017,20 +13775,17 @@ impl<'a> ConvoDefsMessageInputCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x65\x65\x6d\x62\x65\x64", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_embed = Some(ConvoDefsMessageInputEmbedUnion::decode_cbor(&mut dec)?);
+            field_embed = Some(ConvoDefsMessageInputEmbedUnion::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x66\x61\x63\x65\x74\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_facets.push(crate::api::app::bsky::RichtextFacet::from_cbor_value(item)?);
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_facets.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_facets.push(crate::api::app::bsky::RichtextFacet::decode_cbor(
+                    arr.decoder,
+                )?);
             }
             Ok(())
         })?;
@@ -14044,31 +13799,25 @@ impl<'a> ConvoDefsMessageInputCborView<'a> {
                     field_text = Some(decoder.text()?);
                 }
                 b"embed" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_embed = Some(ConvoDefsMessageInputEmbedUnion::decode_cbor(&mut dec)?);
+                    field_embed = Some(ConvoDefsMessageInputEmbedUnion::decode_cbor(decoder)?);
                 }
                 b"facets" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_facets
-                                .push(crate::api::app::bsky::RichtextFacet::from_cbor_value(item)?);
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_facets.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_facets.push(crate::api::app::bsky::RichtextFacet::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
                 b"replyTo" => {
                     field_reply_to = Some(ConvoDefsReplyRefCborView::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -14107,7 +13856,7 @@ pub struct ConvoDefsMessageRef {
 
 impl ConvoDefsMessageRef {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -14170,39 +13919,43 @@ impl ConvoDefsMessageRef {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x64\x69\x64", |decoder| {
+            field_did = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
+            field_convo_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x6d\x65\x73\x73\x61\x67\x65\x49\x64", |decoder| {
+            field_message_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "did" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_did = Some(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"did" => {
+                    field_did = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "convoId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_convo_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"convoId" => {
+                    field_convo_id = Some(decoder.text()?.to_owned());
                 }
-                "messageId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_message_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"messageId" => {
+                    field_message_id = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -14335,15 +14088,10 @@ impl<'a> ConvoDefsMessageRefCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x63\x64\x69\x64", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_did = Some(
-                    crate::syntax::Did::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_did = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         entries.try_field(b"\x67\x63\x6f\x6e\x76\x6f\x49\x64", |decoder| {
@@ -14357,15 +14105,10 @@ impl<'a> ConvoDefsMessageRefCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"did" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_did = Some(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_did = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 b"convoId" => {
                     field_convo_id = Some(decoder.text()?);
@@ -14374,11 +14117,9 @@ impl<'a> ConvoDefsMessageRefCborView<'a> {
                     field_message_id = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -14512,7 +14253,7 @@ impl<'de> serde::Deserialize<'de> for ConvoDefsMessageViewEmbedUnion {
 
 impl ConvoDefsMessageViewEmbedUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -14544,49 +14285,32 @@ impl ConvoDefsMessageViewEmbedUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "app.bsky.embed.record#view" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::app::bsky::EmbedRecordView::decode_cbor(&mut dec)?;
+                let inner =
+                    crate::api::app::bsky::EmbedRecordView::decode_cbor(probe.into_decoder())?;
                 Ok(ConvoDefsMessageViewEmbedUnion::EmbedRecordView(Box::new(
                     inner,
                 )))
             }
             "chat.bsky.embed.joinLink#view" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::chat::bsky::EmbedJoinLinkView::decode_cbor(&mut dec)?;
+                let inner =
+                    crate::api::chat::bsky::EmbedJoinLinkView::decode_cbor(probe.into_decoder())?;
                 Ok(ConvoDefsMessageViewEmbedUnion::EmbedJoinLinkView(Box::new(
                     inner,
                 )))
             }
-            _ => Ok(ConvoDefsMessageViewEmbedUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ConvoDefsMessageViewEmbedUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
@@ -14695,7 +14419,7 @@ impl<'de> serde::Deserialize<'de> for ConvoDefsMessageViewReplyToUnion {
 
 impl ConvoDefsMessageViewReplyToUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -14732,63 +14456,44 @@ impl ConvoDefsMessageViewReplyToUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "chat.bsky.convo.defs#messageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(ConvoDefsMessageViewReplyToUnion::ConvoDefsMessageView(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#deletedMessageView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsDeletedMessageView::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsDeletedMessageView::decode_cbor(probe.into_decoder())?;
                 Ok(ConvoDefsMessageViewReplyToUnion::ConvoDefsDeletedMessageView(Box::new(inner)))
             }
             "chat.bsky.convo.defs#messageBeforeUserJoinedGroupView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsMessageBeforeUserJoinedGroupView::decode_cbor(&mut dec)?;
+                let inner =
+                    ConvoDefsMessageBeforeUserJoinedGroupView::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsMessageViewReplyToUnion::ConvoDefsMessageBeforeUserJoinedGroupView(
                         Box::new(inner),
                     ),
                 )
             }
-            _ => Ok(ConvoDefsMessageViewReplyToUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ConvoDefsMessageViewReplyToUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl ConvoDefsMessageView {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(248);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -14943,83 +14648,109 @@ impl ConvoDefsMessageView {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x62\x69\x64", |decoder| {
+            field_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x64\x74\x65\x78\x74", |decoder| {
+            field_text = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x65\x6d\x62\x65\x64", |decoder| {
+            field_embed = Some(ConvoDefsMessageViewEmbedUnion::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x66\x61\x63\x65\x74\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_facets.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_facets.push(crate::api::app::bsky::RichtextFacet::decode_cbor(
+                    arr.decoder,
+                )?);
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x73\x65\x6e\x64\x65\x72", |decoder| {
+            field_sender = Some(ConvoDefsMessageViewSender::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x73\x65\x6e\x74\x41\x74", |decoder| {
+            field_sent_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x72\x65\x70\x6c\x79\x54\x6f", |decoder| {
+            field_reply_to = Some(ConvoDefsMessageViewReplyToUnion::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x72\x65\x61\x63\x74\x69\x6f\x6e\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_reactions.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_reactions.push(ConvoDefsReactionView::decode_cbor(arr.decoder)?);
+            }
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "id" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                b"id" => {
+                    field_id = Some(decoder.text()?.to_owned());
+                }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
+                }
+                b"text" => {
+                    field_text = Some(decoder.text()?.to_owned());
+                }
+                b"embed" => {
+                    field_embed = Some(ConvoDefsMessageViewEmbedUnion::decode_cbor(decoder)?);
+                }
+                b"facets" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_facets.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_facets.push(crate::api::app::bsky::RichtextFacet::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "text" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_text = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "embed" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_embed = Some(ConvoDefsMessageViewEmbedUnion::decode_cbor(&mut dec)?);
-                }
-                "facets" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_facets
-                                .push(crate::api::app::bsky::RichtextFacet::from_cbor_value(item)?);
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "sender" => {
+                b"sender" => {
                     field_sender = Some(ConvoDefsMessageViewSender::decode_cbor(decoder)?);
                 }
-                "sentAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_sent_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"sentAt" => {
+                    field_sent_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "replyTo" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_reply_to = Some(ConvoDefsMessageViewReplyToUnion::decode_cbor(&mut dec)?);
+                b"replyTo" => {
+                    field_reply_to = Some(ConvoDefsMessageViewReplyToUnion::decode_cbor(decoder)?);
                 }
-                "reactions" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_reactions.push(ConvoDefsReactionView::from_cbor_value(item)?);
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"reactions" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_reactions.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_reactions.push(ConvoDefsReactionView::decode_cbor(arr.decoder)?);
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -15247,20 +14978,17 @@ impl<'a> ConvoDefsMessageViewCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x65\x65\x6d\x62\x65\x64", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_embed = Some(ConvoDefsMessageViewEmbedUnion::decode_cbor(&mut dec)?);
+            field_embed = Some(ConvoDefsMessageViewEmbedUnion::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x66\x61\x63\x65\x74\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_facets.push(crate::api::app::bsky::RichtextFacet::from_cbor_value(item)?);
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_facets.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_facets.push(crate::api::app::bsky::RichtextFacet::decode_cbor(
+                    arr.decoder,
+                )?);
             }
             Ok(())
         })?;
@@ -15276,20 +15004,15 @@ impl<'a> ConvoDefsMessageViewCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x67\x72\x65\x70\x6c\x79\x54\x6f", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_reply_to = Some(ConvoDefsMessageViewReplyToUnion::decode_cbor(&mut dec)?);
+            field_reply_to = Some(ConvoDefsMessageViewReplyToUnion::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(b"\x69\x72\x65\x61\x63\x74\x69\x6f\x6e\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_reactions.push(ConvoDefsReactionView::from_cbor_value(item)?);
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_reactions.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_reactions.push(ConvoDefsReactionView::decode_cbor(arr.decoder)?);
             }
             Ok(())
         })?;
@@ -15305,20 +15028,16 @@ impl<'a> ConvoDefsMessageViewCborView<'a> {
                     field_text = Some(decoder.text()?);
                 }
                 b"embed" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_embed = Some(ConvoDefsMessageViewEmbedUnion::decode_cbor(&mut dec)?);
+                    field_embed = Some(ConvoDefsMessageViewEmbedUnion::decode_cbor(decoder)?);
                 }
                 b"facets" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_facets
-                                .push(crate::api::app::bsky::RichtextFacet::from_cbor_value(item)?);
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_facets.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_facets.push(crate::api::app::bsky::RichtextFacet::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
                 b"sender" => {
@@ -15331,27 +15050,20 @@ impl<'a> ConvoDefsMessageViewCborView<'a> {
                     );
                 }
                 b"replyTo" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_reply_to = Some(ConvoDefsMessageViewReplyToUnion::decode_cbor(&mut dec)?);
+                    field_reply_to = Some(ConvoDefsMessageViewReplyToUnion::decode_cbor(decoder)?);
                 }
                 b"reactions" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_reactions.push(ConvoDefsReactionView::from_cbor_value(item)?);
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_reactions.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_reactions.push(ConvoDefsReactionView::decode_cbor(arr.decoder)?);
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -15401,7 +15113,7 @@ pub struct ConvoDefsMessageViewSender {
 
 impl ConvoDefsMessageViewSender {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(54);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -15448,23 +15160,29 @@ impl ConvoDefsMessageViewSender {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x64\x69\x64", |decoder| {
+            field_did = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "did" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_did = Some(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"did" => {
+                    field_did = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -15563,36 +15281,24 @@ impl<'a> ConvoDefsMessageViewSenderCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x63\x64\x69\x64", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_did = Some(
-                    crate::syntax::Did::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_did = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"did" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_did = Some(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_did = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -15628,7 +15334,7 @@ pub struct ConvoDefsReactionView {
 
 impl ConvoDefsReactionView {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(157);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -15691,34 +15397,43 @@ impl ConvoDefsReactionView {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x65\x76\x61\x6c\x75\x65", |decoder| {
+            field_value = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x73\x65\x6e\x64\x65\x72", |decoder| {
+            field_sender = Some(ConvoDefsReactionViewSender::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x63\x72\x65\x61\x74\x65\x64\x41\x74", |decoder| {
+            field_created_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "value" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_value = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"value" => {
+                    field_value = Some(decoder.text()?.to_owned());
                 }
-                "sender" => {
+                b"sender" => {
                     field_sender = Some(ConvoDefsReactionViewSender::decode_cbor(decoder)?);
                 }
-                "createdAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_created_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"createdAt" => {
+                    field_created_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -15876,11 +15591,9 @@ impl<'a> ConvoDefsReactionViewCborView<'a> {
                     );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -15920,7 +15633,7 @@ pub struct ConvoDefsReactionViewSender {
 
 impl ConvoDefsReactionViewSender {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(54);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -15967,23 +15680,29 @@ impl ConvoDefsReactionViewSender {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x64\x69\x64", |decoder| {
+            field_did = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "did" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_did = Some(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"did" => {
+                    field_did = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -16082,36 +15801,24 @@ impl<'a> ConvoDefsReactionViewSenderCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x63\x64\x69\x64", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_did = Some(
-                    crate::syntax::Did::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_did = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"did" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_did = Some(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_did = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -16145,7 +15852,7 @@ pub struct ConvoDefsReplyRef {
 
 impl ConvoDefsReplyRef {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(54);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -16192,20 +15899,23 @@ impl ConvoDefsReplyRef {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x69\x6d\x65\x73\x73\x61\x67\x65\x49\x64", |decoder| {
+            field_message_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "messageId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_message_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"messageId" => {
+                    field_message_id = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -16310,11 +16020,9 @@ impl<'a> ConvoDefsReplyRefCborView<'a> {
                     field_message_id = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -16352,7 +16060,7 @@ pub struct ConvoDefsSystemMessageDataAddMember {
 
 impl ConvoDefsSystemMessageDataAddMember {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(192);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -16415,27 +16123,38 @@ impl ConvoDefsSystemMessageDataAddMember {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x72\x6f\x6c\x65", |decoder| {
+            field_role = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6d\x65\x6d\x62\x65\x72", |decoder| {
+            field_member = Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x61\x64\x64\x65\x64\x42\x79", |decoder| {
+            field_added_by = Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "role" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_role = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"role" => {
+                    field_role = Some(decoder.text()?.to_owned());
                 }
-                "member" => {
+                b"member" => {
                     field_member = Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
                 }
-                "addedBy" => {
+                b"addedBy" => {
                     field_added_by =
                         Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -16590,11 +16309,9 @@ impl<'a> ConvoDefsSystemMessageDataAddMemberCborView<'a> {
                     )?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -16633,7 +16350,7 @@ pub struct ConvoDefsSystemMessageDataCreateJoinLink {
 
 impl ConvoDefsSystemMessageDataCreateJoinLink {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(16);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -16672,12 +16389,16 @@ impl ConvoDefsSystemMessageDataCreateJoinLink {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -16760,11 +16481,9 @@ impl<'a> ConvoDefsSystemMessageDataCreateJoinLinkCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -16794,7 +16513,7 @@ pub struct ConvoDefsSystemMessageDataDisableJoinLink {
 
 impl ConvoDefsSystemMessageDataDisableJoinLink {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(16);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -16833,12 +16552,16 @@ impl ConvoDefsSystemMessageDataDisableJoinLink {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -16921,11 +16644,9 @@ impl<'a> ConvoDefsSystemMessageDataDisableJoinLinkCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -16961,7 +16682,7 @@ pub struct ConvoDefsSystemMessageDataEditGroup {
 
 impl ConvoDefsSystemMessageDataEditGroup {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(48);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -17034,28 +16755,30 @@ impl ConvoDefsSystemMessageDataEditGroup {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x67\x6e\x65\x77\x4e\x61\x6d\x65", |decoder| {
+            field_new_name = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6f\x6c\x64\x4e\x61\x6d\x65", |decoder| {
+            field_old_name = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "newName" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_new_name = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"newName" => {
+                    field_new_name = Some(decoder.text()?.to_owned());
                 }
-                "oldName" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_old_name = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"oldName" => {
+                    field_old_name = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -17176,11 +16899,9 @@ impl<'a> ConvoDefsSystemMessageDataEditGroupCborView<'a> {
                     field_old_name = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -17212,7 +16933,7 @@ pub struct ConvoDefsSystemMessageDataEditJoinLink {
 
 impl ConvoDefsSystemMessageDataEditJoinLink {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(16);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -17251,12 +16972,16 @@ impl ConvoDefsSystemMessageDataEditJoinLink {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -17339,11 +17064,9 @@ impl<'a> ConvoDefsSystemMessageDataEditJoinLinkCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -17373,7 +17096,7 @@ pub struct ConvoDefsSystemMessageDataEnableJoinLink {
 
 impl ConvoDefsSystemMessageDataEnableJoinLink {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(16);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -17412,12 +17135,16 @@ impl ConvoDefsSystemMessageDataEnableJoinLink {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -17500,11 +17227,9 @@ impl<'a> ConvoDefsSystemMessageDataEnableJoinLinkCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -17536,7 +17261,7 @@ pub struct ConvoDefsSystemMessageDataLockConvo {
 
 impl ConvoDefsSystemMessageDataLockConvo {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(89);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -17583,16 +17308,24 @@ impl ConvoDefsSystemMessageDataLockConvo {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x68\x6c\x6f\x63\x6b\x65\x64\x42\x79", |decoder| {
+            field_locked_by = Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "lockedBy" => {
+                b"lockedBy" => {
                     field_locked_by =
                         Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -17698,11 +17431,9 @@ impl<'a> ConvoDefsSystemMessageDataLockConvoCborView<'a> {
                     );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -17737,7 +17468,7 @@ pub struct ConvoDefsSystemMessageDataLockConvoPermanently {
 
 impl ConvoDefsSystemMessageDataLockConvoPermanently {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(89);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -17784,16 +17515,24 @@ impl ConvoDefsSystemMessageDataLockConvoPermanently {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x68\x6c\x6f\x63\x6b\x65\x64\x42\x79", |decoder| {
+            field_locked_by = Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "lockedBy" => {
+                b"lockedBy" => {
                     field_locked_by =
                         Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -17901,11 +17640,9 @@ impl<'a> ConvoDefsSystemMessageDataLockConvoPermanentlyCborView<'a> {
                     );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -17945,7 +17682,7 @@ pub struct ConvoDefsSystemMessageDataMemberJoin {
 
 impl ConvoDefsSystemMessageDataMemberJoin {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(152);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -18017,27 +17754,38 @@ impl ConvoDefsSystemMessageDataMemberJoin {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x72\x6f\x6c\x65", |decoder| {
+            field_role = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6d\x65\x6d\x62\x65\x72", |decoder| {
+            field_member = Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x61\x70\x70\x72\x6f\x76\x65\x64\x42\x79", |decoder| {
+            field_approved_by = Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "role" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_role = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"role" => {
+                    field_role = Some(decoder.text()?.to_owned());
                 }
-                "member" => {
+                b"member" => {
                     field_member = Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
                 }
-                "approvedBy" => {
+                b"approvedBy" => {
                     field_approved_by =
                         Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -18192,11 +17940,9 @@ impl<'a> ConvoDefsSystemMessageDataMemberJoinCborView<'a> {
                     );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -18235,7 +17981,7 @@ pub struct ConvoDefsSystemMessageDataMemberLeave {
 
 impl ConvoDefsSystemMessageDataMemberLeave {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(87);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -18282,15 +18028,23 @@ impl ConvoDefsSystemMessageDataMemberLeave {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x66\x6d\x65\x6d\x62\x65\x72", |decoder| {
+            field_member = Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "member" => {
+                b"member" => {
                     field_member = Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -18398,11 +18152,9 @@ impl<'a> ConvoDefsSystemMessageDataMemberLeaveCborView<'a> {
                     )?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -18438,7 +18190,7 @@ pub struct ConvoDefsSystemMessageDataRemoveMember {
 
 impl ConvoDefsSystemMessageDataRemoveMember {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(161);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -18493,19 +18245,31 @@ impl ConvoDefsSystemMessageDataRemoveMember {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x66\x6d\x65\x6d\x62\x65\x72", |decoder| {
+            field_member = Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x72\x65\x6d\x6f\x76\x65\x64\x42\x79", |decoder| {
+            field_removed_by = Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "member" => {
+                b"member" => {
                     field_member = Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
                 }
-                "removedBy" => {
+                b"removedBy" => {
                     field_removed_by =
                         Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -18638,11 +18402,9 @@ impl<'a> ConvoDefsSystemMessageDataRemoveMemberCborView<'a> {
                     );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -18680,7 +18442,7 @@ pub struct ConvoDefsSystemMessageDataUnlockConvo {
 
 impl ConvoDefsSystemMessageDataUnlockConvo {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(91);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -18727,16 +18489,24 @@ impl ConvoDefsSystemMessageDataUnlockConvo {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x6a\x75\x6e\x6c\x6f\x63\x6b\x65\x64\x42\x79", |decoder| {
+            field_unlocked_by = Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "unlockedBy" => {
+                b"unlockedBy" => {
                     field_unlocked_by =
                         Some(ConvoDefsSystemMessageReferredUser::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -18844,11 +18614,9 @@ impl<'a> ConvoDefsSystemMessageDataUnlockConvoCborView<'a> {
                     );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -18882,7 +18650,7 @@ pub struct ConvoDefsSystemMessageReferredUser {
 
 impl ConvoDefsSystemMessageReferredUser {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(54);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -18929,23 +18697,29 @@ impl ConvoDefsSystemMessageReferredUser {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x64\x69\x64", |decoder| {
+            field_did = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "did" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_did = Some(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"did" => {
+                    field_did = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -19044,36 +18818,24 @@ impl<'a> ConvoDefsSystemMessageReferredUserCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x63\x64\x69\x64", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_did = Some(
-                    crate::syntax::Did::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_did = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"did" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_did = Some(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_did = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -19434,7 +19196,7 @@ impl<'de> serde::Deserialize<'de> for ConvoDefsSystemMessageViewDataUnion {
 
 impl ConvoDefsSystemMessageViewDataUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -19500,31 +19262,10 @@ impl ConvoDefsSystemMessageViewDataUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "chat.bsky.convo.defs#systemMessageDataAddMember" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsSystemMessageDataAddMember::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsSystemMessageDataAddMember::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsSystemMessageViewDataUnion::ConvoDefsSystemMessageDataAddMember(
                         Box::new(inner),
@@ -19532,8 +19273,8 @@ impl ConvoDefsSystemMessageViewDataUnion {
                 )
             }
             "chat.bsky.convo.defs#systemMessageDataRemoveMember" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsSystemMessageDataRemoveMember::decode_cbor(&mut dec)?;
+                let inner =
+                    ConvoDefsSystemMessageDataRemoveMember::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsSystemMessageViewDataUnion::ConvoDefsSystemMessageDataRemoveMember(
                         Box::new(inner),
@@ -19541,8 +19282,8 @@ impl ConvoDefsSystemMessageViewDataUnion {
                 )
             }
             "chat.bsky.convo.defs#systemMessageDataMemberJoin" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsSystemMessageDataMemberJoin::decode_cbor(&mut dec)?;
+                let inner =
+                    ConvoDefsSystemMessageDataMemberJoin::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsSystemMessageViewDataUnion::ConvoDefsSystemMessageDataMemberJoin(
                         Box::new(inner),
@@ -19550,8 +19291,8 @@ impl ConvoDefsSystemMessageViewDataUnion {
                 )
             }
             "chat.bsky.convo.defs#systemMessageDataMemberLeave" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsSystemMessageDataMemberLeave::decode_cbor(&mut dec)?;
+                let inner =
+                    ConvoDefsSystemMessageDataMemberLeave::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsSystemMessageViewDataUnion::ConvoDefsSystemMessageDataMemberLeave(
                         Box::new(inner),
@@ -19559,8 +19300,7 @@ impl ConvoDefsSystemMessageViewDataUnion {
                 )
             }
             "chat.bsky.convo.defs#systemMessageDataLockConvo" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsSystemMessageDataLockConvo::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsSystemMessageDataLockConvo::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsSystemMessageViewDataUnion::ConvoDefsSystemMessageDataLockConvo(
                         Box::new(inner),
@@ -19568,8 +19308,8 @@ impl ConvoDefsSystemMessageViewDataUnion {
                 )
             }
             "chat.bsky.convo.defs#systemMessageDataUnlockConvo" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsSystemMessageDataUnlockConvo::decode_cbor(&mut dec)?;
+                let inner =
+                    ConvoDefsSystemMessageDataUnlockConvo::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsSystemMessageViewDataUnion::ConvoDefsSystemMessageDataUnlockConvo(
                         Box::new(inner),
@@ -19577,13 +19317,13 @@ impl ConvoDefsSystemMessageViewDataUnion {
                 )
             }
             "chat.bsky.convo.defs#systemMessageDataLockConvoPermanently" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsSystemMessageDataLockConvoPermanently::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsSystemMessageDataLockConvoPermanently::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoDefsSystemMessageViewDataUnion::ConvoDefsSystemMessageDataLockConvoPermanently(Box::new(inner)))
             }
             "chat.bsky.convo.defs#systemMessageDataEditGroup" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsSystemMessageDataEditGroup::decode_cbor(&mut dec)?;
+                let inner = ConvoDefsSystemMessageDataEditGroup::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsSystemMessageViewDataUnion::ConvoDefsSystemMessageDataEditGroup(
                         Box::new(inner),
@@ -19591,8 +19331,8 @@ impl ConvoDefsSystemMessageViewDataUnion {
                 )
             }
             "chat.bsky.convo.defs#systemMessageDataCreateJoinLink" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsSystemMessageDataCreateJoinLink::decode_cbor(&mut dec)?;
+                let inner =
+                    ConvoDefsSystemMessageDataCreateJoinLink::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsSystemMessageViewDataUnion::ConvoDefsSystemMessageDataCreateJoinLink(
                         Box::new(inner),
@@ -19600,8 +19340,8 @@ impl ConvoDefsSystemMessageViewDataUnion {
                 )
             }
             "chat.bsky.convo.defs#systemMessageDataEditJoinLink" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsSystemMessageDataEditJoinLink::decode_cbor(&mut dec)?;
+                let inner =
+                    ConvoDefsSystemMessageDataEditJoinLink::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsSystemMessageViewDataUnion::ConvoDefsSystemMessageDataEditJoinLink(
                         Box::new(inner),
@@ -19609,8 +19349,8 @@ impl ConvoDefsSystemMessageViewDataUnion {
                 )
             }
             "chat.bsky.convo.defs#systemMessageDataEnableJoinLink" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsSystemMessageDataEnableJoinLink::decode_cbor(&mut dec)?;
+                let inner =
+                    ConvoDefsSystemMessageDataEnableJoinLink::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsSystemMessageViewDataUnion::ConvoDefsSystemMessageDataEnableJoinLink(
                         Box::new(inner),
@@ -19618,28 +19358,31 @@ impl ConvoDefsSystemMessageViewDataUnion {
                 )
             }
             "chat.bsky.convo.defs#systemMessageDataDisableJoinLink" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = ConvoDefsSystemMessageDataDisableJoinLink::decode_cbor(&mut dec)?;
+                let inner =
+                    ConvoDefsSystemMessageDataDisableJoinLink::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ConvoDefsSystemMessageViewDataUnion::ConvoDefsSystemMessageDataDisableJoinLink(
                         Box::new(inner),
                     ),
                 )
             }
-            _ => Ok(ConvoDefsSystemMessageViewDataUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ConvoDefsSystemMessageViewDataUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl ConvoDefsSystemMessageView {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(181);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -19710,45 +19453,50 @@ impl ConvoDefsSystemMessageView {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x62\x69\x64", |decoder| {
+            field_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x64\x64\x61\x74\x61", |decoder| {
+            field_data = Some(ConvoDefsSystemMessageViewDataUnion::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x73\x65\x6e\x74\x41\x74", |decoder| {
+            field_sent_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "id" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"id" => {
+                    field_id = Some(decoder.text()?.to_owned());
                 }
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(decoder.text()?.to_owned());
                 }
-                "data" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_data = Some(ConvoDefsSystemMessageViewDataUnion::decode_cbor(&mut dec)?);
+                b"data" => {
+                    field_data = Some(ConvoDefsSystemMessageViewDataUnion::decode_cbor(decoder)?);
                 }
-                "sentAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_sent_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"sentAt" => {
+                    field_sent_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -19904,10 +19652,7 @@ impl<'a> ConvoDefsSystemMessageViewCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x64\x64\x61\x74\x61", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_data = Some(ConvoDefsSystemMessageViewDataUnion::decode_cbor(&mut dec)?);
+            field_data = Some(ConvoDefsSystemMessageViewDataUnion::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x73\x65\x6e\x74\x41\x74", |decoder| {
@@ -19926,10 +19671,7 @@ impl<'a> ConvoDefsSystemMessageViewCborView<'a> {
                     field_rev = Some(decoder.text()?);
                 }
                 b"data" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_data = Some(ConvoDefsSystemMessageViewDataUnion::decode_cbor(&mut dec)?);
+                    field_data = Some(ConvoDefsSystemMessageViewDataUnion::decode_cbor(decoder)?);
                 }
                 b"sentAt" => {
                     field_sent_at = Some(
@@ -19938,11 +19680,9 @@ impl<'a> ConvoDefsSystemMessageViewCborView<'a> {
                     );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

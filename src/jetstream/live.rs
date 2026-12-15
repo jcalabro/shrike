@@ -1057,6 +1057,7 @@ fn classify_protocol(err: &Error) -> ProtoAction {
 }
 
 /// The decode outcome of one WebSocket message.
+#[allow(clippy::large_enum_variant)]
 enum MsgDecode {
     /// Ignore this message (forward-compatible unknown `$type` or a stray
     /// binary frame on an uncompressed connection).
