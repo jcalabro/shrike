@@ -3477,7 +3477,7 @@ pub struct FeedDefsPostView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threadgate: Option<FeedDefsThreadgateView>,
     pub uri: crate::syntax::AtUri,
-    /// Approximate number of times the post has been viewed. Only included in authenticated responses to the post's author when eligible to see the count. Counts less than 100 are omitted.
+    /// Approximate number of times the post has been viewed. Only included in authenticated responses to the post's author when eligible to see the count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_count: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

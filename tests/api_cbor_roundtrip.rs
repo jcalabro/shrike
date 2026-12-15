@@ -195,6 +195,7 @@ fn feed_post_minimal_roundtrip() {
         langs: Vec::new(),
         reply: None,
         tags: Vec::new(),
+        topic: None,
         extra: Default::default(),
         extra_cbor: Vec::new(),
     };
@@ -235,6 +236,7 @@ fn feed_post_with_langs_roundtrip() {
         ],
         reply: None,
         tags: vec!["test".into()],
+        topic: None,
         extra: Default::default(),
         extra_cbor: Vec::new(),
     };

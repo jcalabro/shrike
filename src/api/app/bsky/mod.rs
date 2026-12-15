@@ -844,6 +844,17 @@ pub use feed_search_posts_v2::*;
     clippy::enum_variant_names,
     clippy::match_single_binding
 )]
+mod feed_search_topics;
+pub use feed_search_topics::*;
+
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::enum_variant_names,
+    clippy::match_single_binding
+)]
 mod feed_send_interactions;
 pub use feed_send_interactions::*;
 
@@ -1517,17 +1528,6 @@ pub use unspecced_get_atmosphere_record_view::*;
 )]
 mod unspecced_get_atmosphere_record_views;
 pub use unspecced_get_atmosphere_record_views::*;
-
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::enum_variant_names,
-    clippy::match_single_binding
-)]
-mod unspecced_get_atmosphere_timeline;
-pub use unspecced_get_atmosphere_timeline::*;
 
 #[allow(
     clippy::unwrap_used,

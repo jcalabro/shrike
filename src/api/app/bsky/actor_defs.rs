@@ -414,6 +414,9 @@ impl<'a> ActorDefsBskyAppProgressGuideCborView<'a> {
 pub struct ActorDefsBskyAppStatePref {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_progress_guide: Option<ActorDefsBskyAppProgressGuide>,
+    /// Hide post view counts in the app. Defaults to false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_post_view_counts: Option<bool>,
     /// Indicates if the user is participating in the beta features program.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_beta_user: Option<bool>,
@@ -451,6 +454,9 @@ impl ActorDefsBskyAppStatePref {
             if !self.queued_nudges.is_empty() {
                 count += 1;
             }
+            if self.hide_post_view_counts.is_some() {
+                count += 1;
+            }
             if self.active_progress_guide.is_some() {
                 count += 1;
             }
@@ -474,6 +480,12 @@ impl ActorDefsBskyAppStatePref {
                     .encode_array_header(self.queued_nudges.len() as u64)?;
                 for item in &self.queued_nudges {
                     crate::cbor::Encoder::new(&mut *buf).encode_text(item)?;
+                }
+            }
+            if self.hide_post_view_counts.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("hidePostViewCounts")?;
+                if let Some(ref val) = self.hide_post_view_counts {
+                    crate::cbor::Encoder::new(&mut *buf).encode_bool(*val)?;
                 }
             }
             if self.active_progress_guide.is_some() {
@@ -509,6 +521,13 @@ impl ActorDefsBskyAppStatePref {
                 }
                 pairs.push(("queuedNudges", vbuf));
             }
+            if self.hide_post_view_counts.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.hide_post_view_counts {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_bool(*val)?;
+                }
+                pairs.push(("hidePostViewCounts", vbuf));
+            }
             if self.active_progress_guide.is_some() {
                 let mut vbuf = Vec::new();
                 if let Some(ref val) = self.active_progress_guide {
@@ -542,6 +561,7 @@ impl ActorDefsBskyAppStatePref {
         let mut field_nuxs: Vec<ActorDefsNux> = Vec::new();
         let mut field_is_beta_user: Option<bool> = None;
         let mut field_queued_nudges: Vec<String> = Vec::new();
+        let mut field_hide_post_view_counts: Option<bool> = None;
         let mut field_active_progress_guide: Option<ActorDefsBskyAppProgressGuide> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
@@ -568,6 +588,13 @@ impl ActorDefsBskyAppStatePref {
                 for _ in 0..len {
                     field_queued_nudges.push(arr.decoder.text()?.to_owned());
                 }
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x72\x68\x69\x64\x65\x50\x6f\x73\x74\x56\x69\x65\x77\x43\x6f\x75\x6e\x74\x73",
+            |decoder| {
+                field_hide_post_view_counts = Some(decoder.bool()?);
                 Ok(())
             },
         )?;
@@ -600,6 +627,9 @@ impl ActorDefsBskyAppStatePref {
                         field_queued_nudges.push(arr.decoder.text()?.to_owned());
                     }
                 }
+                b"hidePostViewCounts" => {
+                    field_hide_post_view_counts = Some(decoder.bool()?);
+                }
                 b"activeProgressGuide" => {
                     field_active_progress_guide =
                         Some(ActorDefsBskyAppProgressGuide::decode_cbor(decoder)?);
@@ -623,6 +653,7 @@ impl ActorDefsBskyAppStatePref {
             nuxs: field_nuxs,
             is_beta_user: field_is_beta_user,
             queued_nudges: field_queued_nudges,
+            hide_post_view_counts: field_hide_post_view_counts,
             active_progress_guide: field_active_progress_guide,
             extra: std::collections::HashMap::new(),
             extra_cbor,
@@ -641,6 +672,7 @@ impl ActorDefsBskyAppStatePref {
         let mut field_nuxs: Vec<ActorDefsNux> = Vec::new();
         let mut field_is_beta_user: Option<bool> = None;
         let mut field_queued_nudges: Vec<String> = Vec::new();
+        let mut field_hide_post_view_counts: Option<bool> = None;
         let mut field_active_progress_guide: Option<ActorDefsBskyAppProgressGuide> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
@@ -677,6 +709,13 @@ impl ActorDefsBskyAppStatePref {
                         return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
                     }
                 }
+                "hidePostViewCounts" => {
+                    if let crate::cbor::Value::Bool(b) = value {
+                        field_hide_post_view_counts = Some(b);
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
+                    }
+                }
                 "activeProgressGuide" => {
                     field_active_progress_guide =
                         Some(ActorDefsBskyAppProgressGuide::from_cbor_value(value)?);
@@ -692,6 +731,7 @@ impl ActorDefsBskyAppStatePref {
             nuxs: field_nuxs,
             is_beta_user: field_is_beta_user,
             queued_nudges: field_queued_nudges,
+            hide_post_view_counts: field_hide_post_view_counts,
             active_progress_guide: field_active_progress_guide,
             extra: std::collections::HashMap::new(),
             extra_cbor,
@@ -705,6 +745,7 @@ pub struct ActorDefsBskyAppStatePrefCborView<'a> {
     pub nuxs: Vec<ActorDefsNux>,
     pub is_beta_user: Option<bool>,
     pub queued_nudges: Vec<String>,
+    pub hide_post_view_counts: Option<bool>,
     pub active_progress_guide: Option<ActorDefsBskyAppProgressGuideCborView<'a>>,
     pub extra_cbor: Vec<(&'a str, &'a [u8])>,
     raw_cbor: &'a [u8],
@@ -724,6 +765,7 @@ impl<'a> ActorDefsBskyAppStatePrefCborView<'a> {
             nuxs: self.nuxs.clone(),
             is_beta_user: self.is_beta_user,
             queued_nudges: self.queued_nudges.clone(),
+            hide_post_view_counts: self.hide_post_view_counts,
             active_progress_guide: self
                 .active_progress_guide
                 .as_ref()
@@ -749,6 +791,7 @@ impl<'a> ActorDefsBskyAppStatePrefCborView<'a> {
         let mut field_nuxs: Vec<ActorDefsNux> = Vec::new();
         let mut field_is_beta_user: Option<bool> = None;
         let mut field_queued_nudges: Vec<String> = Vec::new();
+        let mut field_hide_post_view_counts: Option<bool> = None;
         let mut field_active_progress_guide: Option<ActorDefsBskyAppProgressGuideCborView<'a>> =
             None;
         let mut extra_cbor = Vec::new();
@@ -775,6 +818,13 @@ impl<'a> ActorDefsBskyAppStatePrefCborView<'a> {
                 for _ in 0..len {
                     field_queued_nudges.push(arr.decoder.text()?.to_owned());
                 }
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x72\x68\x69\x64\x65\x50\x6f\x73\x74\x56\x69\x65\x77\x43\x6f\x75\x6e\x74\x73",
+            |decoder| {
+                field_hide_post_view_counts = Some(decoder.bool()?);
                 Ok(())
             },
         )?;
@@ -807,6 +857,9 @@ impl<'a> ActorDefsBskyAppStatePrefCborView<'a> {
                         field_queued_nudges.push(arr.decoder.text()?.to_owned());
                     }
                 }
+                b"hidePostViewCounts" => {
+                    field_hide_post_view_counts = Some(decoder.bool()?);
+                }
                 b"activeProgressGuide" => {
                     field_active_progress_guide =
                         Some(ActorDefsBskyAppProgressGuideCborView::decode_cbor(decoder)?);
@@ -827,6 +880,7 @@ impl<'a> ActorDefsBskyAppStatePrefCborView<'a> {
             nuxs: field_nuxs,
             is_beta_user: field_is_beta_user,
             queued_nudges: field_queued_nudges,
+            hide_post_view_counts: field_hide_post_view_counts,
             active_progress_guide: field_active_progress_guide,
             extra_cbor,
             raw_cbor: &decoder.raw_input()[start..decoder.position()],

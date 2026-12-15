@@ -564,7 +564,7 @@ impl<'a> UnspeccedGetAtmosphereAppsAppCardCborView<'a> {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnspeccedGetAtmosphereAppsParams {
-    /// Only return apps with this category (exact match). Omit to return all apps.
+    /// Use 'featured' to return up to 10 featured apps in curated order. Other values match the app card's category exactly. Omit to return all apps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
 }

@@ -2765,6 +2765,9 @@ pub struct DraftDefsDraftPost {
     pub labels: Option<DraftDefsDraftPostLabelsUnion>,
     /// The primary post content. It has a higher limit than post contents to allow storing a larger text that can later be refined into smaller posts.
     pub text: String,
+    /// The author-selected topic of the post.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<crate::api::app::bsky::FeedPostTopic>,
     /// Extra fields not defined in the schema (JSON).
     #[serde(flatten)]
     pub extra: std::collections::HashMap<String, serde_json::Value>,
@@ -2901,6 +2904,9 @@ impl DraftDefsDraftPost {
         if self.extra_cbor.is_empty() {
             // Fast path: no extra fields to merge.
             let mut count = 1u64;
+            if self.topic.is_some() {
+                count += 1;
+            }
             if self.labels.is_some() {
                 count += 1;
             }
@@ -2922,6 +2928,12 @@ impl DraftDefsDraftPost {
             crate::cbor::Encoder::new(&mut *buf).encode_map_header(count)?;
             crate::cbor::Encoder::new(&mut *buf).encode_text("text")?;
             crate::cbor::Encoder::new(&mut *buf).encode_text(&self.text)?;
+            if self.topic.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("topic")?;
+                if let Some(ref val) = self.topic {
+                    val.encode_cbor(buf)?;
+                }
+            }
             if self.labels.is_some() {
                 crate::cbor::Encoder::new(&mut *buf).encode_text("labels")?;
                 if let Some(ref val) = self.labels {
@@ -2973,6 +2985,13 @@ impl DraftDefsDraftPost {
                 let mut vbuf = Vec::new();
                 crate::cbor::Encoder::new(&mut vbuf).encode_text(&self.text)?;
                 pairs.push(("text", vbuf));
+            }
+            if self.topic.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.topic {
+                    val.encode_cbor(&mut vbuf)?;
+                }
+                pairs.push(("topic", vbuf));
             }
             if self.labels.is_some() {
                 let mut vbuf = Vec::new();
@@ -3048,6 +3067,7 @@ impl DraftDefsDraftPost {
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
         let mut field_text: Option<String> = None;
+        let mut field_topic: Option<crate::api::app::bsky::FeedPostTopic> = None;
         let mut field_labels: Option<DraftDefsDraftPostLabelsUnion> = None;
         let mut field_embed_images: Vec<DraftDefsDraftEmbedImage> = Vec::new();
         let mut field_embed_videos: Vec<DraftDefsDraftEmbedVideo> = Vec::new();
@@ -3059,6 +3079,10 @@ impl DraftDefsDraftPost {
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x64\x74\x65\x78\x74", |decoder| {
             field_text = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x74\x6f\x70\x69\x63", |decoder| {
+            field_topic = Some(crate::api::app::bsky::FeedPostTopic::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
@@ -3126,6 +3150,9 @@ impl DraftDefsDraftPost {
                 b"text" => {
                     field_text = Some(decoder.text()?.to_owned());
                 }
+                b"topic" => {
+                    field_topic = Some(crate::api::app::bsky::FeedPostTopic::decode_cbor(decoder)?);
+                }
                 b"labels" => {
                     field_labels = Some(DraftDefsDraftPostLabelsUnion::decode_cbor(decoder)?);
                 }
@@ -3187,6 +3214,7 @@ impl DraftDefsDraftPost {
             text: field_text.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'text'".into())
             })?,
+            topic: field_topic,
             labels: field_labels,
             embed_images: field_embed_images,
             embed_videos: field_embed_videos,
@@ -3208,6 +3236,7 @@ impl DraftDefsDraftPost {
         };
 
         let mut field_text: Option<String> = None;
+        let mut field_topic: Option<crate::api::app::bsky::FeedPostTopic> = None;
         let mut field_labels: Option<DraftDefsDraftPostLabelsUnion> = None;
         let mut field_embed_images: Vec<DraftDefsDraftEmbedImage> = Vec::new();
         let mut field_embed_videos: Vec<DraftDefsDraftEmbedVideo> = Vec::new();
@@ -3224,6 +3253,11 @@ impl DraftDefsDraftPost {
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
+                }
+                "topic" => {
+                    field_topic = Some(crate::api::app::bsky::FeedPostTopic::from_cbor_value(
+                        value,
+                    )?);
                 }
                 "labels" => {
                     let raw = crate::cbor::encode_value(&value)?;
@@ -3284,6 +3318,7 @@ impl DraftDefsDraftPost {
             text: field_text.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'text'".into())
             })?,
+            topic: field_topic,
             labels: field_labels,
             embed_images: field_embed_images,
             embed_videos: field_embed_videos,
@@ -3300,6 +3335,7 @@ impl DraftDefsDraftPost {
 #[derive(Debug)]
 pub struct DraftDefsDraftPostCborView<'a> {
     pub text: &'a str,
+    pub topic: Option<crate::api::app::bsky::FeedPostTopicCborView<'a>>,
     pub labels: Option<DraftDefsDraftPostLabelsUnion>,
     pub embed_images: Vec<DraftDefsDraftEmbedImage>,
     pub embed_videos: Vec<DraftDefsDraftEmbedVideo>,
@@ -3322,6 +3358,11 @@ impl<'a> DraftDefsDraftPostCborView<'a> {
     pub fn to_owned(&self) -> Result<DraftDefsDraftPost, crate::cbor::CborError> {
         Ok(DraftDefsDraftPost {
             text: self.text.to_owned(),
+            topic: self
+                .topic
+                .as_ref()
+                .map(|value| value.to_owned())
+                .transpose()?,
             labels: self.labels.clone(),
             embed_images: self.embed_images.clone(),
             embed_videos: self.embed_videos.clone(),
@@ -3350,6 +3391,7 @@ impl<'a> DraftDefsDraftPostCborView<'a> {
     ) -> Result<Self, crate::cbor::CborError> {
         let start = decoder.position();
         let mut field_text: Option<&'a str> = None;
+        let mut field_topic: Option<crate::api::app::bsky::FeedPostTopicCborView<'a>> = None;
         let mut field_labels: Option<DraftDefsDraftPostLabelsUnion> = None;
         let mut field_embed_images: Vec<DraftDefsDraftEmbedImage> = Vec::new();
         let mut field_embed_videos: Vec<DraftDefsDraftEmbedVideo> = Vec::new();
@@ -3360,6 +3402,12 @@ impl<'a> DraftDefsDraftPostCborView<'a> {
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x64\x74\x65\x78\x74", |decoder| {
             field_text = Some(decoder.text()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x74\x6f\x70\x69\x63", |decoder| {
+            field_topic = Some(crate::api::app::bsky::FeedPostTopicCborView::decode_cbor(
+                decoder,
+            )?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
@@ -3428,6 +3476,11 @@ impl<'a> DraftDefsDraftPostCborView<'a> {
                 b"text" => {
                     field_text = Some(decoder.text()?);
                 }
+                b"topic" => {
+                    field_topic = Some(crate::api::app::bsky::FeedPostTopicCborView::decode_cbor(
+                        decoder,
+                    )?);
+                }
                 b"labels" => {
                     field_labels = Some(DraftDefsDraftPostLabelsUnion::decode_cbor(decoder)?);
                 }
@@ -3487,6 +3540,7 @@ impl<'a> DraftDefsDraftPostCborView<'a> {
             text: field_text.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'text'".into())
             })?,
+            topic: field_topic,
             labels: field_labels,
             embed_images: field_embed_images,
             embed_videos: field_embed_videos,

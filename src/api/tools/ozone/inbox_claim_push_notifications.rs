@@ -10,6 +10,9 @@ pub struct InboxClaimPushNotificationsItem {
     pub lease_token: String,
     pub reason: String,
     pub recipient_did: crate::syntax::Did,
+    /// Original duration of an account suspension, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspension_duration_hours: Option<i64>,
     pub target: InboxClaimPushNotificationsItemTargetUnion,
     /// Extra fields not defined in the schema (JSON).
     #[serde(flatten)]
@@ -204,7 +207,7 @@ impl InboxClaimPushNotificationsItemTargetUnion {
 
 impl InboxClaimPushNotificationsItem {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::with_capacity(287);
+        let mut buf = Vec::with_capacity(319);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -212,7 +215,10 @@ impl InboxClaimPushNotificationsItem {
     pub fn encode_cbor(&self, buf: &mut Vec<u8>) -> Result<(), crate::cbor::CborError> {
         if self.extra_cbor.is_empty() {
             // Fast path: no extra fields to merge.
-            let count = 7u64;
+            let mut count = 7u64;
+            if self.suspension_duration_hours.is_some() {
+                count += 1;
+            }
             crate::cbor::Encoder::new(&mut *buf).encode_map_header(count)?;
             crate::cbor::Encoder::new(&mut *buf).encode_text("id")?;
             crate::cbor::Encoder::new(&mut *buf).encode_i64(self.id)?;
@@ -228,6 +234,12 @@ impl InboxClaimPushNotificationsItem {
             crate::cbor::Encoder::new(&mut *buf).encode_text(&self.lease_token)?;
             crate::cbor::Encoder::new(&mut *buf).encode_text("recipientDid")?;
             crate::cbor::Encoder::new(&mut *buf).encode_text(self.recipient_did.as_str())?;
+            if self.suspension_duration_hours.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("suspensionDurationHours")?;
+                if let Some(ref val) = self.suspension_duration_hours {
+                    crate::cbor::Encoder::new(&mut *buf).encode_i64(*val)?;
+                }
+            }
         } else {
             // Slow path: merge known fields with extra_cbor, sort, encode.
             let mut pairs: Vec<(&str, Vec<u8>)> = Vec::new();
@@ -266,6 +278,13 @@ impl InboxClaimPushNotificationsItem {
                 crate::cbor::Encoder::new(&mut vbuf).encode_text(self.recipient_did.as_str())?;
                 pairs.push(("recipientDid", vbuf));
             }
+            if self.suspension_duration_hours.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.suspension_duration_hours {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_i64(*val)?;
+                }
+                pairs.push(("suspensionDurationHours", vbuf));
+            }
             for (k, v) in &self.extra_cbor {
                 pairs.push((k.as_str(), v.clone()));
             }
@@ -296,6 +315,7 @@ impl InboxClaimPushNotificationsItem {
         let mut field_created_at: Option<crate::syntax::Datetime> = None;
         let mut field_lease_token: Option<String> = None;
         let mut field_recipient_did: Option<crate::syntax::Did> = None;
+        let mut field_suspension_duration_hours: Option<i64> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
@@ -338,6 +358,10 @@ impl InboxClaimPushNotificationsItem {
                 Ok(())
             },
         )?;
+        entries.try_field(b"\x77\x73\x75\x73\x70\x65\x6e\x73\x69\x6f\x6e\x44\x75\x72\x61\x74\x69\x6f\x6e\x48\x6f\x75\x72\x73", |decoder| {
+            field_suspension_duration_hours = Some(decoder.i64()?);
+            Ok(())
+        })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"id" => {
@@ -368,6 +392,9 @@ impl InboxClaimPushNotificationsItem {
                         crate::syntax::Did::try_from(decoder.text()?)
                             .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
                     );
+                }
+                b"suspensionDurationHours" => {
+                    field_suspension_duration_hours = Some(decoder.i64()?);
                 }
                 _ => {
                     let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
@@ -406,6 +433,7 @@ impl InboxClaimPushNotificationsItem {
             recipient_did: field_recipient_did.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'recipientDid'".into())
             })?,
+            suspension_duration_hours: field_suspension_duration_hours,
             extra: std::collections::HashMap::new(),
             extra_cbor,
         })
@@ -427,6 +455,7 @@ impl InboxClaimPushNotificationsItem {
         let mut field_created_at: Option<crate::syntax::Datetime> = None;
         let mut field_lease_token: Option<String> = None;
         let mut field_recipient_did: Option<crate::syntax::Did> = None;
+        let mut field_suspension_duration_hours: Option<i64> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         for (key, value) in entries {
@@ -494,6 +523,21 @@ impl InboxClaimPushNotificationsItem {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
+                "suspensionDurationHours" => match value {
+                    crate::cbor::Value::Unsigned(n) => {
+                        field_suspension_duration_hours = Some(i64::try_from(n).map_err(|_| {
+                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
+                        })?);
+                    }
+                    crate::cbor::Value::Signed(n) => {
+                        field_suspension_duration_hours = Some(n);
+                    }
+                    _ => {
+                        return Err(crate::cbor::CborError::InvalidCbor(
+                            "expected integer".into(),
+                        ));
+                    }
+                },
                 _ => {
                     let raw = crate::cbor::encode_value(&value)?;
                     extra_cbor.push((key.to_string(), raw));
@@ -523,6 +567,7 @@ impl InboxClaimPushNotificationsItem {
             recipient_did: field_recipient_did.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'recipientDid'".into())
             })?,
+            suspension_duration_hours: field_suspension_duration_hours,
             extra: std::collections::HashMap::new(),
             extra_cbor,
         })
@@ -539,6 +584,7 @@ pub struct InboxClaimPushNotificationsItemCborView<'a> {
     pub created_at: crate::syntax::DatetimeRef<'a>,
     pub lease_token: &'a str,
     pub recipient_did: crate::syntax::Did,
+    pub suspension_duration_hours: Option<i64>,
     pub extra_cbor: Vec<(&'a str, &'a [u8])>,
     raw_cbor: &'a [u8],
 }
@@ -561,6 +607,7 @@ impl<'a> InboxClaimPushNotificationsItemCborView<'a> {
             created_at: self.created_at.to_owned(),
             lease_token: self.lease_token.to_owned(),
             recipient_did: self.recipient_did.clone(),
+            suspension_duration_hours: self.suspension_duration_hours,
             extra: std::collections::HashMap::new(),
             extra_cbor: self
                 .extra_cbor
@@ -585,6 +632,7 @@ impl<'a> InboxClaimPushNotificationsItemCborView<'a> {
         let mut field_created_at: Option<crate::syntax::DatetimeRef<'a>> = None;
         let mut field_lease_token: Option<&'a str> = None;
         let mut field_recipient_did: Option<crate::syntax::Did> = None;
+        let mut field_suspension_duration_hours: Option<i64> = None;
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x62\x69\x64", |decoder| {
@@ -626,6 +674,10 @@ impl<'a> InboxClaimPushNotificationsItemCborView<'a> {
                 Ok(())
             },
         )?;
+        entries.try_field(b"\x77\x73\x75\x73\x70\x65\x6e\x73\x69\x6f\x6e\x44\x75\x72\x61\x74\x69\x6f\x6e\x48\x6f\x75\x72\x73", |decoder| {
+                    field_suspension_duration_hours = Some(decoder.i64()?);
+            Ok(())
+        })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"id" => {
@@ -656,6 +708,9 @@ impl<'a> InboxClaimPushNotificationsItemCborView<'a> {
                         crate::syntax::Did::try_from(decoder.text()?)
                             .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
                     );
+                }
+                b"suspensionDurationHours" => {
+                    field_suspension_duration_hours = Some(decoder.i64()?);
                 }
                 _ => {
                     let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
@@ -691,6 +746,7 @@ impl<'a> InboxClaimPushNotificationsItemCborView<'a> {
             recipient_did: field_recipient_did.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'recipientDid'".into())
             })?,
+            suspension_duration_hours: field_suspension_duration_hours,
             extra_cbor,
             raw_cbor: &decoder.raw_input()[start..decoder.position()],
         })

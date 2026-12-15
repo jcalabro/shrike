@@ -877,11 +877,17 @@ impl<'a> InboxDefsActionViewCborView<'a> {
 pub struct InboxDefsAppealView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appealable_until: Option<crate::syntax::Datetime>,
+    /// The action linked when the appeal was filed, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appealed_action: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appealed_at: Option<crate::syntax::Datetime>,
     /// Decision on a resolved appeal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
+    /// The corrective action linked to an approved appeal, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_action: Option<String>,
     /// When the appeal's report was closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<crate::syntax::Datetime>,
@@ -914,7 +920,13 @@ impl InboxDefsAppealView {
             if self.resolved_at.is_some() {
                 count += 1;
             }
+            if self.appealed_action.is_some() {
+                count += 1;
+            }
             if self.appealable_until.is_some() {
+                count += 1;
+            }
+            if self.resolution_action.is_some() {
                 count += 1;
             }
             crate::cbor::Encoder::new(&mut *buf).encode_map_header(count)?;
@@ -938,10 +950,22 @@ impl InboxDefsAppealView {
                     crate::cbor::Encoder::new(&mut *buf).encode_text(val.as_str())?;
                 }
             }
+            if self.appealed_action.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("appealedAction")?;
+                if let Some(ref val) = self.appealed_action {
+                    crate::cbor::Encoder::new(&mut *buf).encode_text(val)?;
+                }
+            }
             if self.appealable_until.is_some() {
                 crate::cbor::Encoder::new(&mut *buf).encode_text("appealableUntil")?;
                 if let Some(ref val) = self.appealable_until {
                     crate::cbor::Encoder::new(&mut *buf).encode_text(val.as_str())?;
+                }
+            }
+            if self.resolution_action.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("resolutionAction")?;
+                if let Some(ref val) = self.resolution_action {
+                    crate::cbor::Encoder::new(&mut *buf).encode_text(val)?;
                 }
             }
         } else {
@@ -973,12 +997,26 @@ impl InboxDefsAppealView {
                 }
                 pairs.push(("resolvedAt", vbuf));
             }
+            if self.appealed_action.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.appealed_action {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_text(val)?;
+                }
+                pairs.push(("appealedAction", vbuf));
+            }
             if self.appealable_until.is_some() {
                 let mut vbuf = Vec::new();
                 if let Some(ref val) = self.appealable_until {
                     crate::cbor::Encoder::new(&mut vbuf).encode_text(val.as_str())?;
                 }
                 pairs.push(("appealableUntil", vbuf));
+            }
+            if self.resolution_action.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.resolution_action {
+                    crate::cbor::Encoder::new(&mut vbuf).encode_text(val)?;
+                }
+                pairs.push(("resolutionAction", vbuf));
             }
             for (k, v) in &self.extra_cbor {
                 pairs.push((k.as_str(), v.clone()));
@@ -1007,7 +1045,9 @@ impl InboxDefsAppealView {
         let mut field_outcome: Option<String> = None;
         let mut field_appealed_at: Option<crate::syntax::Datetime> = None;
         let mut field_resolved_at: Option<crate::syntax::Datetime> = None;
+        let mut field_appealed_action: Option<String> = None;
         let mut field_appealable_until: Option<crate::syntax::Datetime> = None;
+        let mut field_resolution_action: Option<String> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
@@ -1034,12 +1074,26 @@ impl InboxDefsAppealView {
             Ok(())
         })?;
         entries.try_field(
+            b"\x6e\x61\x70\x70\x65\x61\x6c\x65\x64\x41\x63\x74\x69\x6f\x6e",
+            |decoder| {
+                field_appealed_action = Some(decoder.text()?.to_owned());
+                Ok(())
+            },
+        )?;
+        entries.try_field(
             b"\x6f\x61\x70\x70\x65\x61\x6c\x61\x62\x6c\x65\x55\x6e\x74\x69\x6c",
             |decoder| {
                 field_appealable_until = Some(
                     crate::syntax::Datetime::try_from(decoder.text()?)
                         .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
                 );
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x70\x72\x65\x73\x6f\x6c\x75\x74\x69\x6f\x6e\x41\x63\x74\x69\x6f\x6e",
+            |decoder| {
+                field_resolution_action = Some(decoder.text()?.to_owned());
                 Ok(())
             },
         )?;
@@ -1063,11 +1117,17 @@ impl InboxDefsAppealView {
                             .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
                     );
                 }
+                b"appealedAction" => {
+                    field_appealed_action = Some(decoder.text()?.to_owned());
+                }
                 b"appealableUntil" => {
                     field_appealable_until = Some(
                         crate::syntax::Datetime::try_from(decoder.text()?)
                             .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
                     );
+                }
+                b"resolutionAction" => {
+                    field_resolution_action = Some(decoder.text()?.to_owned());
                 }
                 _ => {
                     let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
@@ -1091,7 +1151,9 @@ impl InboxDefsAppealView {
             outcome: field_outcome,
             appealed_at: field_appealed_at,
             resolved_at: field_resolved_at,
+            appealed_action: field_appealed_action,
             appealable_until: field_appealable_until,
+            resolution_action: field_resolution_action,
             extra: std::collections::HashMap::new(),
             extra_cbor,
         })
@@ -1110,7 +1172,9 @@ impl InboxDefsAppealView {
         let mut field_outcome: Option<String> = None;
         let mut field_appealed_at: Option<crate::syntax::Datetime> = None;
         let mut field_resolved_at: Option<crate::syntax::Datetime> = None;
+        let mut field_appealed_action: Option<String> = None;
         let mut field_appealable_until: Option<crate::syntax::Datetime> = None;
+        let mut field_resolution_action: Option<String> = None;
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         for (key, value) in entries {
@@ -1149,12 +1213,26 @@ impl InboxDefsAppealView {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
+                "appealedAction" => {
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_appealed_action = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
                 "appealableUntil" => {
                     if let crate::cbor::Value::Text(s) = value {
                         field_appealable_until = Some(
                             crate::syntax::Datetime::try_from(s)
                                 .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
                         );
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                "resolutionAction" => {
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_resolution_action = Some(s.to_string());
                     } else {
                         return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
@@ -1173,7 +1251,9 @@ impl InboxDefsAppealView {
             outcome: field_outcome,
             appealed_at: field_appealed_at,
             resolved_at: field_resolved_at,
+            appealed_action: field_appealed_action,
             appealable_until: field_appealable_until,
+            resolution_action: field_resolution_action,
             extra: std::collections::HashMap::new(),
             extra_cbor,
         })
@@ -1187,7 +1267,9 @@ pub struct InboxDefsAppealViewCborView<'a> {
     pub outcome: Option<&'a str>,
     pub appealed_at: Option<crate::syntax::DatetimeRef<'a>>,
     pub resolved_at: Option<crate::syntax::DatetimeRef<'a>>,
+    pub appealed_action: Option<&'a str>,
     pub appealable_until: Option<crate::syntax::DatetimeRef<'a>>,
+    pub resolution_action: Option<&'a str>,
     pub extra_cbor: Vec<(&'a str, &'a [u8])>,
     raw_cbor: &'a [u8],
 }
@@ -1207,8 +1289,16 @@ impl<'a> InboxDefsAppealViewCborView<'a> {
             outcome: self.outcome.as_ref().map(|value| (*value).to_owned()),
             appealed_at: self.appealed_at.as_ref().map(|value| (*value).to_owned()),
             resolved_at: self.resolved_at.as_ref().map(|value| (*value).to_owned()),
+            appealed_action: self
+                .appealed_action
+                .as_ref()
+                .map(|value| (*value).to_owned()),
             appealable_until: self
                 .appealable_until
+                .as_ref()
+                .map(|value| (*value).to_owned()),
+            resolution_action: self
+                .resolution_action
                 .as_ref()
                 .map(|value| (*value).to_owned()),
             extra: std::collections::HashMap::new(),
@@ -1232,7 +1322,9 @@ impl<'a> InboxDefsAppealViewCborView<'a> {
         let mut field_outcome: Option<&'a str> = None;
         let mut field_appealed_at: Option<crate::syntax::DatetimeRef<'a>> = None;
         let mut field_resolved_at: Option<crate::syntax::DatetimeRef<'a>> = None;
+        let mut field_appealed_action: Option<&'a str> = None;
         let mut field_appealable_until: Option<crate::syntax::DatetimeRef<'a>> = None;
+        let mut field_resolution_action: Option<&'a str> = None;
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x65\x73\x74\x61\x74\x65", |decoder| {
@@ -1258,12 +1350,26 @@ impl<'a> InboxDefsAppealViewCborView<'a> {
             Ok(())
         })?;
         entries.try_field(
+            b"\x6e\x61\x70\x70\x65\x61\x6c\x65\x64\x41\x63\x74\x69\x6f\x6e",
+            |decoder| {
+                field_appealed_action = Some(decoder.text()?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
             b"\x6f\x61\x70\x70\x65\x61\x6c\x61\x62\x6c\x65\x55\x6e\x74\x69\x6c",
             |decoder| {
                 field_appealable_until = Some(
                     crate::syntax::DatetimeRef::try_from(decoder.text()?)
                         .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
                 );
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x70\x72\x65\x73\x6f\x6c\x75\x74\x69\x6f\x6e\x41\x63\x74\x69\x6f\x6e",
+            |decoder| {
+                field_resolution_action = Some(decoder.text()?);
                 Ok(())
             },
         )?;
@@ -1287,11 +1393,17 @@ impl<'a> InboxDefsAppealViewCborView<'a> {
                             .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
                     );
                 }
+                b"appealedAction" => {
+                    field_appealed_action = Some(decoder.text()?);
+                }
                 b"appealableUntil" => {
                     field_appealable_until = Some(
                         crate::syntax::DatetimeRef::try_from(decoder.text()?)
                             .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
                     );
+                }
+                b"resolutionAction" => {
+                    field_resolution_action = Some(decoder.text()?);
                 }
                 _ => {
                     let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
@@ -1312,7 +1424,9 @@ impl<'a> InboxDefsAppealViewCborView<'a> {
             outcome: field_outcome,
             appealed_at: field_appealed_at,
             resolved_at: field_resolved_at,
+            appealed_action: field_appealed_action,
             appealable_until: field_appealable_until,
+            resolution_action: field_resolution_action,
             extra_cbor,
             raw_cbor: &decoder.raw_input()[start..decoder.position()],
         })

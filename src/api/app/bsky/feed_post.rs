@@ -320,6 +320,9 @@ pub struct FeedPost {
     pub tags: Vec<String>,
     /// The primary post content. May be an empty string, if there are embeds.
     pub text: String,
+    /// The author-selected topic of the post.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<FeedPostTopic>,
     /// Extra fields not defined in the schema (JSON).
     #[serde(flatten)]
     pub extra: std::collections::HashMap<String, serde_json::Value>,
@@ -691,6 +694,9 @@ impl FeedPost {
             if self.reply.is_some() {
                 count += 1;
             }
+            if self.topic.is_some() {
+                count += 1;
+            }
             if !self.facets.is_empty() {
                 count += 1;
             }
@@ -728,6 +734,12 @@ impl FeedPost {
             if self.reply.is_some() {
                 crate::cbor::Encoder::new(&mut *buf).encode_text("reply")?;
                 if let Some(ref val) = self.reply {
+                    val.encode_cbor(buf)?;
+                }
+            }
+            if self.topic.is_some() {
+                crate::cbor::Encoder::new(&mut *buf).encode_text("topic")?;
+                if let Some(ref val) = self.topic {
                     val.encode_cbor(buf)?;
                 }
             }
@@ -798,6 +810,13 @@ impl FeedPost {
                 }
                 pairs.push(("reply", vbuf));
             }
+            if self.topic.is_some() {
+                let mut vbuf = Vec::new();
+                if let Some(ref val) = self.topic {
+                    val.encode_cbor(&mut vbuf)?;
+                }
+                pairs.push(("topic", vbuf));
+            }
             if !self.facets.is_empty() {
                 let mut vbuf = Vec::new();
                 crate::cbor::Encoder::new(&mut vbuf)
@@ -857,6 +876,7 @@ impl FeedPost {
         let mut field_embed: Option<FeedPostEmbedUnion> = None;
         let mut field_langs: Vec<crate::syntax::Language> = Vec::new();
         let mut field_reply: Option<FeedPostReplyRef> = None;
+        let mut field_topic: Option<FeedPostTopic> = None;
         let mut field_facets: Vec<crate::api::app::bsky::RichtextFacet> = Vec::new();
         let mut field_labels: Option<FeedPostLabelsUnion> = None;
         let mut field_entities: Vec<FeedPostEntity> = Vec::new();
@@ -899,6 +919,10 @@ impl FeedPost {
         })?;
         entries.try_field(b"\x65\x72\x65\x70\x6c\x79", |decoder| {
             field_reply = Some(FeedPostReplyRef::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x74\x6f\x70\x69\x63", |decoder| {
+            field_topic = Some(FeedPostTopic::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x66\x61\x63\x65\x74\x73", |decoder| {
@@ -965,6 +989,9 @@ impl FeedPost {
                 b"reply" => {
                     field_reply = Some(FeedPostReplyRef::decode_cbor(decoder)?);
                 }
+                b"topic" => {
+                    field_topic = Some(FeedPostTopic::decode_cbor(decoder)?);
+                }
                 b"facets" => {
                     let arr = decoder.array_len()?;
                     let len = arr.len;
@@ -1016,6 +1043,7 @@ impl FeedPost {
             embed: field_embed,
             langs: field_langs,
             reply: field_reply,
+            topic: field_topic,
             facets: field_facets,
             labels: field_labels,
             entities: field_entities,
@@ -1042,6 +1070,7 @@ impl FeedPost {
         let mut field_embed: Option<FeedPostEmbedUnion> = None;
         let mut field_langs: Vec<crate::syntax::Language> = Vec::new();
         let mut field_reply: Option<FeedPostReplyRef> = None;
+        let mut field_topic: Option<FeedPostTopic> = None;
         let mut field_facets: Vec<crate::api::app::bsky::RichtextFacet> = Vec::new();
         let mut field_labels: Option<FeedPostLabelsUnion> = None;
         let mut field_entities: Vec<FeedPostEntity> = Vec::new();
@@ -1104,6 +1133,9 @@ impl FeedPost {
                 "reply" => {
                     field_reply = Some(FeedPostReplyRef::from_cbor_value(value)?);
                 }
+                "topic" => {
+                    field_topic = Some(FeedPostTopic::from_cbor_value(value)?);
+                }
                 "facets" => {
                     if let crate::cbor::Value::Array(items) = value {
                         for item in items {
@@ -1154,6 +1186,7 @@ impl FeedPost {
             embed: field_embed,
             langs: field_langs,
             reply: field_reply,
+            topic: field_topic,
             facets: field_facets,
             labels: field_labels,
             entities: field_entities,
@@ -1175,6 +1208,7 @@ pub struct FeedPostCborView<'a> {
     pub embed: Option<FeedPostEmbedUnion>,
     pub langs: Vec<crate::syntax::Language>,
     pub reply: Option<FeedPostReplyRefCborView<'a>>,
+    pub topic: Option<FeedPostTopicCborView<'a>>,
     pub facets: Vec<crate::api::app::bsky::RichtextFacet>,
     pub labels: Option<FeedPostLabelsUnion>,
     pub entities: Vec<FeedPostEntity>,
@@ -1201,6 +1235,11 @@ impl<'a> FeedPostCborView<'a> {
             langs: self.langs.clone(),
             reply: self
                 .reply
+                .as_ref()
+                .map(|value| value.to_owned())
+                .transpose()?,
+            topic: self
+                .topic
                 .as_ref()
                 .map(|value| value.to_owned())
                 .transpose()?,
@@ -1231,6 +1270,7 @@ impl<'a> FeedPostCborView<'a> {
         let mut field_embed: Option<FeedPostEmbedUnion> = None;
         let mut field_langs: Vec<crate::syntax::Language> = Vec::new();
         let mut field_reply: Option<FeedPostReplyRefCborView<'a>> = None;
+        let mut field_topic: Option<FeedPostTopicCborView<'a>> = None;
         let mut field_facets: Vec<crate::api::app::bsky::RichtextFacet> = Vec::new();
         let mut field_labels: Option<FeedPostLabelsUnion> = None;
         let mut field_entities: Vec<FeedPostEntity> = Vec::new();
@@ -1272,6 +1312,10 @@ impl<'a> FeedPostCborView<'a> {
         })?;
         entries.try_field(b"\x65\x72\x65\x70\x6c\x79", |decoder| {
             field_reply = Some(FeedPostReplyRefCborView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x74\x6f\x70\x69\x63", |decoder| {
+            field_topic = Some(FeedPostTopicCborView::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x66\x61\x63\x65\x74\x73", |decoder| {
@@ -1338,6 +1382,9 @@ impl<'a> FeedPostCborView<'a> {
                 b"reply" => {
                     field_reply = Some(FeedPostReplyRefCborView::decode_cbor(decoder)?);
                 }
+                b"topic" => {
+                    field_topic = Some(FeedPostTopicCborView::decode_cbor(decoder)?);
+                }
                 b"facets" => {
                     let arr = decoder.array_len()?;
                     let len = arr.len;
@@ -1386,6 +1433,7 @@ impl<'a> FeedPostCborView<'a> {
             embed: field_embed,
             langs: field_langs,
             reply: field_reply,
+            topic: field_topic,
             facets: field_facets,
             labels: field_labels,
             entities: field_entities,
@@ -1911,6 +1959,211 @@ impl<'a> FeedPostTextSliceCborView<'a> {
             })?,
             start: field_start.ok_or_else(|| {
                 crate::cbor::CborError::InvalidCbor("missing required field 'start'".into())
+            })?,
+            extra_cbor,
+            raw_cbor: &decoder.raw_input()[start..decoder.position()],
+        })
+    }
+}
+
+/// FeedPostTopic object from app.bsky.feed.post.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeedPostTopic {
+    /// The author-selected display value of the topic.
+    pub value: String,
+    /// Extra fields not defined in the schema (JSON).
+    #[serde(flatten)]
+    pub extra: std::collections::HashMap<String, serde_json::Value>,
+    /// Extra fields not defined in the schema (CBOR).
+    #[serde(skip)]
+    pub extra_cbor: Vec<(String, Vec<u8>)>,
+}
+
+impl FeedPostTopic {
+    pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
+        let mut buf = Vec::with_capacity(50);
+        self.encode_cbor(&mut buf)?;
+        Ok(buf)
+    }
+
+    pub fn encode_cbor(&self, buf: &mut Vec<u8>) -> Result<(), crate::cbor::CborError> {
+        if self.extra_cbor.is_empty() {
+            // Fast path: no extra fields to merge.
+            let count = 1u64;
+            crate::cbor::Encoder::new(&mut *buf).encode_map_header(count)?;
+            crate::cbor::Encoder::new(&mut *buf).encode_text("value")?;
+            crate::cbor::Encoder::new(&mut *buf).encode_text(&self.value)?;
+        } else {
+            // Slow path: merge known fields with extra_cbor, sort, encode.
+            let mut pairs: Vec<(&str, Vec<u8>)> = Vec::new();
+            {
+                let mut vbuf = Vec::new();
+                crate::cbor::Encoder::new(&mut vbuf).encode_text(&self.value)?;
+                pairs.push(("value", vbuf));
+            }
+            for (k, v) in &self.extra_cbor {
+                pairs.push((k.as_str(), v.clone()));
+            }
+            pairs.sort_by(|a, b| crate::cbor::cbor_key_cmp(a.0, b.0));
+            crate::cbor::Encoder::new(&mut *buf).encode_map_header(pairs.len() as u64)?;
+            for (k, v) in &pairs {
+                crate::cbor::Encoder::new(&mut *buf).encode_text(k)?;
+                buf.extend_from_slice(v);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn from_cbor(data: &[u8]) -> Result<Self, crate::cbor::CborError> {
+        let mut decoder = crate::cbor::Decoder::new(data);
+        let result = Self::decode_cbor(&mut decoder)?;
+        if !decoder.is_empty() {
+            return Err(crate::cbor::CborError::InvalidCbor("trailing data".into()));
+        }
+        Ok(result)
+    }
+
+    pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
+        let mut field_value: Option<String> = None;
+        let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
+
+        let mut entries = decoder.map_entries()?;
+        entries.try_field(b"\x65\x76\x61\x6c\x75\x65", |decoder| {
+            field_value = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
+            match key {
+                b"value" => {
+                    field_value = Some(decoder.text()?.to_owned());
+                }
+                _ => {
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
+                }
+            }
+            Ok(())
+        }) {
+            result?;
+        }
+
+        Ok(FeedPostTopic {
+            value: field_value.ok_or_else(|| {
+                crate::cbor::CborError::InvalidCbor("missing required field 'value'".into())
+            })?,
+            extra: std::collections::HashMap::new(),
+            extra_cbor,
+        })
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn from_cbor_value(
+        val: crate::cbor::Value<'_>,
+    ) -> Result<Self, crate::cbor::CborError> {
+        let entries = match val {
+            crate::cbor::Value::Map(entries) => entries,
+            _ => return Err(crate::cbor::CborError::InvalidCbor("expected map".into())),
+        };
+
+        let mut field_value: Option<String> = None;
+        let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
+
+        for (key, value) in entries {
+            match key {
+                "value" => {
+                    if let crate::cbor::Value::Text(s) = value {
+                        field_value = Some(s.to_string());
+                    } else {
+                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                    }
+                }
+                _ => {
+                    let raw = crate::cbor::encode_value(&value)?;
+                    extra_cbor.push((key.to_string(), raw));
+                }
+            }
+        }
+
+        Ok(FeedPostTopic {
+            value: field_value.ok_or_else(|| {
+                crate::cbor::CborError::InvalidCbor("missing required field 'value'".into())
+            })?,
+            extra: std::collections::HashMap::new(),
+            extra_cbor,
+        })
+    }
+}
+
+/// A validated CBOR view. Borrowed fields cannot outlive the input.
+#[derive(Debug)]
+pub struct FeedPostTopicCborView<'a> {
+    pub value: &'a str,
+    pub extra_cbor: Vec<(&'a str, &'a [u8])>,
+    raw_cbor: &'a [u8],
+}
+impl<'a> FeedPostTopicCborView<'a> {
+    #[inline]
+    pub fn from_cbor(data: &'a [u8]) -> Result<Self, crate::cbor::CborError> {
+        let mut decoder = crate::cbor::Decoder::new(data);
+        let result = Self::decode_cbor(&mut decoder)?;
+        if !decoder.is_empty() {
+            return Err(crate::cbor::CborError::InvalidCbor("trailing data".into()));
+        }
+        Ok(result)
+    }
+    pub fn to_owned(&self) -> Result<FeedPostTopic, crate::cbor::CborError> {
+        Ok(FeedPostTopic {
+            value: self.value.to_owned(),
+            extra: std::collections::HashMap::new(),
+            extra_cbor: self
+                .extra_cbor
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), value.to_vec()))
+                .collect(),
+        })
+    }
+    /// The original input, unaffected by changes to public view fields.
+    pub fn original_cbor(&self) -> &'a [u8] {
+        self.raw_cbor
+    }
+    #[inline]
+    pub fn decode_cbor(
+        decoder: &mut crate::cbor::Decoder<'a>,
+    ) -> Result<Self, crate::cbor::CborError> {
+        let start = decoder.position();
+        let mut field_value: Option<&'a str> = None;
+        let mut extra_cbor = Vec::new();
+        let mut entries = decoder.map_entries()?;
+        entries.try_field(b"\x65\x76\x61\x6c\x75\x65", |decoder| {
+            field_value = Some(decoder.text()?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
+            match key {
+                b"value" => {
+                    field_value = Some(decoder.text()?);
+                }
+                _ => {
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
+                }
+            }
+            Ok(())
+        }) {
+            result?;
+        }
+        drop(entries);
+        Ok(Self {
+            value: field_value.ok_or_else(|| {
+                crate::cbor::CborError::InvalidCbor("missing required field 'value'".into())
             })?,
             extra_cbor,
             raw_cbor: &decoder.raw_input()[start..decoder.position()],

@@ -84,6 +84,9 @@ pub struct FeedSearchPostsV2Params {
     /// Include only posts in the thread rooted at this post URI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_root_uri: Option<String>,
+    /// Include posts whose declared topic matches any of these values.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub topics: Vec<String>,
     /// Include posts indexed before this timestamp. Defaults to the current time. Can be a datetime, or just an ISO date (YYYY-MM-DD).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<String>,
