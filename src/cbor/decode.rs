@@ -430,15 +430,13 @@ impl<'a> Decoder<'a> {
 
     fn decode_array_fast(&mut self, additional: u8, depth: usize) -> Result<Value<'a>, DecodeErr> {
         let len_usize = self.collection_len_fast(additional, ErrKind::ArrayTooLong)?;
+        let capacity = len_usize.min(self.remaining());
+        let mut items = Vec::with_capacity(capacity);
         let next_depth = depth + 1;
-        if len_usize > 0 && next_depth >= MAX_DEPTH {
-            return Err(DecodeErr::new(ErrKind::MaxDepth));
-        }
-        if len_usize > self.remaining() {
-            return Err(DecodeErr::new(ErrKind::Eof));
-        }
-        let mut items = Vec::with_capacity(len_usize);
         for _ in 0..len_usize {
+            if next_depth >= MAX_DEPTH {
+                return Err(DecodeErr::new(ErrKind::MaxDepth));
+            }
             let b = self.read_byte_fast()?;
             items.push(self.decode_scalar_or_container(b, next_depth)?);
         }
@@ -448,10 +446,6 @@ impl<'a> Decoder<'a> {
     fn decode_map_fast(&mut self, additional: u8, depth: usize) -> Result<Value<'a>, DecodeErr> {
         let len_usize = self.collection_len_fast(additional, ErrKind::MapTooLong)?;
         let next_depth = depth + 1;
-        if len_usize > 0 && next_depth >= MAX_DEPTH {
-            // Note: map keys are checked before recursing into values; check key first
-            // if input is truncated/malformed before the value!
-        }
         let capacity = len_usize.min(self.remaining() / 2);
         let mut entries = Vec::with_capacity(capacity);
         let mut prev_key_bytes: &[u8] = &[];

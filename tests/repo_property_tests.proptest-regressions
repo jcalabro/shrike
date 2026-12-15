@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 1cf36e28d24438043d35e83d6c5d9672452db345d81f3d13b8e484227dc991bd # shrinks to steps = [Batch([(0, Index(0), 24), (0, Index(0), 24), (8, Index(0), 24), (0, Index(0), 24), (0, Index(11824835944685610011), 24), (8, Index(0), 24), (10, Index(0), 24)]), Batch([(8, Index(0), 24), (10, Index(15372286728091293014), 24), (10, Index(12217973347521910811), 24)]), Batch([(8, Index(4611686018427387904), 24)]), Batch([(0, Index(2635249153387078803), 24), (8, Index(0), 24), (10, Index(7905747460161236407), 24), (8, Index(0), 24), (0, Index(9343156089281461209), 24), (0, Index(9223372036854775808), 24), (0, Index(6640827866535438582), 24), (0, Index(9223372036854775808), 24)])]

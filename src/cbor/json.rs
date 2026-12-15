@@ -1681,6 +1681,19 @@ mod tests {
             encode_value(&Value::Text(s)).unwrap()
         }
 
+        #[test]
+        fn damaged_oversized_array_reports_malformed_element_before_eof() {
+            // Regression test: an array claiming more elements than remaining
+            // bytes (0x99 0x3b 0x0f = 15,119 items) whose first element is
+            // malformed (0x7c = reserved additional info 28) must report the
+            // element error rather than pre-empting with unexpected EOF,
+            // matching `decode_shallow` / `drisl_to_json_bytes`.
+            assert_same(&[
+                0x82, 0x1b, 0x00, 0x24, 0xf5, 0x50, 0x5b, 0xed, 0x9f, 0x92, 0x99, 0x3b, 0x0f, 0x7c,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ]);
+        }
+
         /// Every ASCII byte at every position of strings up to 24 bytes, which
         /// covers short strings, whole words and the overlapping last word, and
         /// next to multibyte characters, whose bytes are all above 0x7f.

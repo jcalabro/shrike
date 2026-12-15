@@ -1301,6 +1301,7 @@ fn remove_node(
     released: &mut Vec<Cid>,
 ) -> Result<(Option<Box<Node>>, Option<Cid>), MstError> {
     require_loaded(&n)?;
+    ensure_height(&mut n);
 
     // Search for the key in entries.
     for i in 0..n.entries.len() {
@@ -1389,6 +1390,7 @@ fn merge_nodes(
 
     require_loaded(&left)?;
     require_loaded(&right)?;
+    ensure_height(&mut left);
 
     // Merge the rightmost child of left with the left child of right.
     let left_right_child = if let Some(last) = left.entries.last_mut() {
@@ -4306,5 +4308,58 @@ mod tests {
         let got = DetachedTree::load(missing).search_path(&NoBlocks, "a/b", &mut Vec::new());
         assert!(matches!(&got, Err(MstError::BlockNotFound(c)) if *c == missing.to_string()));
         assert_eq!(format!("{got:?}"), format!("{want:?}"));
+    }
+
+    #[test]
+    fn loaded_leaf_merged_with_child_preserves_height_when_emptied_and_reinserted() {
+        use crate::mst::block_store::MemBlockStore;
+
+        // Pick keys with deterministic heights: k_h1 (height 1) < k_h2 (height 2) < k_h0 (height 0).
+        let mut k_h1 = String::new();
+        let mut k_h2 = String::new();
+        let mut k_h0 = String::new();
+        for i in 0..10_000 {
+            let candidate = format!("col/a{i:05}");
+            if k_h1.is_empty() && height_for_key(&candidate) == 1 {
+                k_h1 = candidate;
+            }
+        }
+        for i in 0..10_000 {
+            let candidate = format!("col/m{i:05}");
+            if k_h2.is_empty() && height_for_key(&candidate) == 2 {
+                k_h2 = candidate;
+            }
+        }
+        for i in 0..10_000 {
+            let candidate = format!("col/z{i:05}");
+            if k_h0.is_empty() && height_for_key(&candidate) == 0 {
+                k_h0 = candidate;
+            }
+        }
+        assert!(!k_h1.is_empty() && !k_h2.is_empty() && !k_h0.is_empty());
+
+        let val = Cid::compute(Codec::Drisl, b"v");
+        let store = MemBlockStore::new();
+        let mut fresh = DetachedTree::new();
+        fresh.insert(&store, k_h1.clone(), val).unwrap();
+        fresh.insert(&store, k_h2.clone(), val).unwrap();
+        fresh.insert(&store, k_h0.clone(), val).unwrap();
+        let fw = fresh.flush().unwrap();
+        for (c, b) in fw.new_blocks {
+            store.put_block(c, b).unwrap();
+        }
+
+        // Load from blocks: k_h1 sits in a childless height-1 left node (HEIGHT_UNKNOWN),
+        // while k_h0 sits under an empty height-1 right filler below k_h2.
+        // Removing k_h2 merges the empty filler's height-0 child onto k_h1's node;
+        // removing k_h1 empties that height-1 node; re-inserting k_h1 and k_h2
+        // must produce the exact original canonical root CID.
+        let mut loaded = DetachedTree::load(fw.root);
+        loaded.remove(&store, &k_h2).unwrap();
+        loaded.remove(&store, &k_h1).unwrap();
+        loaded.insert(&store, k_h1, val).unwrap();
+        loaded.insert(&store, k_h2, val).unwrap();
+        let lw = loaded.flush().unwrap();
+        assert_eq!(lw.root, fw.root);
     }
 }
