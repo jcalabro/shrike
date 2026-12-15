@@ -16,7 +16,7 @@ pub struct SignatureDefsSigDetail {
 
 impl SignatureDefsSigDetail {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(87);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -71,28 +71,30 @@ impl SignatureDefsSigDetail {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x65\x76\x61\x6c\x75\x65", |decoder| {
+            field_value = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x68\x70\x72\x6f\x70\x65\x72\x74\x79", |decoder| {
+            field_property = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "value" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_value = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"value" => {
+                    field_value = Some(decoder.text()?.to_owned());
                 }
-                "property" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_property = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"property" => {
+                    field_property = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -221,11 +223,9 @@ impl<'a> SignatureDefsSigDetailCborView<'a> {
                     field_property = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

@@ -17,7 +17,7 @@ pub struct LabelSubscribeLabelsInfo {
 
 impl LabelSubscribeLabelsInfo {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(81);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -81,28 +81,30 @@ impl LabelSubscribeLabelsInfo {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x6e\x61\x6d\x65", |decoder| {
+            field_name = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x73\x73\x61\x67\x65", |decoder| {
+            field_message = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "name" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_name = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"name" => {
+                    field_name = Some(decoder.text()?.to_owned());
                 }
-                "message" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_message = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"message" => {
+                    field_message = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -227,11 +229,9 @@ impl<'a> LabelSubscribeLabelsInfoCborView<'a> {
                     field_message = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -268,7 +268,7 @@ pub struct LabelSubscribeLabelsLabels {
 
 impl LabelSubscribeLabelsLabels {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(46);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -330,44 +330,44 @@ impl LabelSubscribeLabelsLabels {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x73\x65\x71", |decoder| {
+            field_seq = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_labels.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                    arr.decoder,
+                )?);
+            }
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "seq" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_seq = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_seq = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"seq" => {
+                    field_seq = Some(decoder.i64()?);
                 }
-                "labels" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_labels.push(
-                                crate::api::com::atproto::LabelDefsLabel::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"labels" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_labels.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -488,77 +488,39 @@ impl<'a> LabelSubscribeLabelsLabelsCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x63\x73\x65\x71", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_seq = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_seq = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_seq = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_labels.push(crate::api::com::atproto::LabelDefsLabel::from_cbor_value(
-                        item,
-                    )?);
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_labels.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                    arr.decoder,
+                )?);
             }
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"seq" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_seq = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_seq = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_seq = Some(decoder.i64()?);
                 }
                 b"labels" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_labels.push(
-                                crate::api::com::atproto::LabelDefsLabel::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_labels.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

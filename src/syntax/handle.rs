@@ -2,9 +2,10 @@ use std::borrow::Borrow;
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Serialize, Serializer};
 
-use crate::syntax::SyntaxError;
+use super::small_string::SmallString;
+use crate::syntax::{CC_ALNUM, CC_ALPHA, CC_DOMAIN_INNER, CHAR_LUT, SyntaxError};
 
 /// A validated AT Protocol Handle (domain-name-based user identifier).
 ///
@@ -13,7 +14,7 @@ use crate::syntax::SyntaxError;
 ///
 /// The sentinel value `"handle.invalid"` is accepted as a valid handle.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Handle(String);
+pub struct Handle(SmallString);
 
 impl Handle {
     /// Returns the inner string slice (normalized to lowercase).
@@ -41,102 +42,116 @@ impl Borrow<str> for Handle {
 }
 
 impl Handle {
+    #[inline]
+    pub(crate) fn check_bytes(b: &[u8]) -> bool {
+        if b.is_empty() || b.len() > 253 {
+            return false;
+        }
+        let mut dot_count = 0usize;
+        let mut start = 0usize;
+        let mut i = 0usize;
+        while i < b.len() {
+            let c = b[i];
+            if c == b'.' {
+                let seg_len = i - start;
+                if seg_len == 0
+                    || seg_len > 63
+                    || (CHAR_LUT[b[start] as usize] & CC_ALNUM) == 0
+                    || (CHAR_LUT[b[i - 1] as usize] & CC_ALNUM) == 0
+                {
+                    return false;
+                }
+                dot_count += 1;
+                start = i + 1;
+            } else if (CHAR_LUT[c as usize] & CC_DOMAIN_INNER) == 0 {
+                return false;
+            }
+            i += 1;
+        }
+        let tld_len = b.len() - start;
+        dot_count >= 1
+            && (1..=63).contains(&tld_len)
+            && (CHAR_LUT[b[start] as usize] & CC_ALPHA) != 0
+            && (CHAR_LUT[b[b.len() - 1] as usize] & CC_ALNUM) != 0
+    }
+
+    #[inline]
     pub(crate) fn validate(raw: &str) -> Result<(), SyntaxError> {
+        if Self::check_bytes(raw.as_bytes()) {
+            return Ok(());
+        }
+        Err(Self::validate_slow(raw))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn validate_slow(raw: &str) -> SyntaxError {
         let err = |msg: &str| SyntaxError::InvalidHandle(format!("{raw:?}: {msg}"));
 
         if raw.is_empty() {
-            return Err(err("empty"));
+            return err("empty");
         }
         if raw.len() > 253 {
-            return Err(err("too long"));
+            return err("too long");
         }
-
-        // Walk through dot-separated labels, validating each one.
         let mut label_count = 0usize;
         let bytes = raw.as_bytes();
         let mut start = 0usize;
-
         let mut i = 0usize;
         loop {
             let at_end = i == bytes.len();
             if at_end || bytes[i] == b'.' {
-                let label = &raw[start..i];
-
-                if label.is_empty() {
-                    return Err(err("empty label"));
+                let lb = &bytes[start..i];
+                if lb.is_empty() {
+                    return err("empty label");
                 }
-                if label.len() > 63 {
-                    return Err(err("label too long"));
+                if lb.len() > 63 {
+                    return err("label too long");
                 }
-
-                let lb = label.as_bytes();
-
-                // First character must be ASCII alphanumeric.
                 if !lb[0].is_ascii_alphanumeric() {
-                    return Err(err("label must start with alphanumeric"));
+                    return err("label must start with alphanumeric");
                 }
-
-                // Last character must be ASCII alphanumeric.
                 if !lb[lb.len() - 1].is_ascii_alphanumeric() {
-                    return Err(err("label must end with alphanumeric"));
+                    return err("label must end with alphanumeric");
                 }
-
-                // Interior characters must be alphanumeric or hyphen.
-                // Only exists when label has at least 3 characters.
                 if lb.len() >= 3 {
                     for &b in &lb[1..lb.len() - 1] {
                         if !b.is_ascii_alphanumeric() && b != b'-' {
-                            return Err(err("invalid character in label"));
+                            return err("invalid character in label");
                         }
                     }
                 }
-
                 label_count += 1;
                 start = i + 1;
-            } else {
-                // Character is not '.' — validate it is ASCII alphanumeric or hyphen.
-                // (We still do per-character checks below inside label validation above,
-                // but we also need to reject non-ASCII bytes that might appear between dots.)
-                if !bytes[i].is_ascii() {
-                    return Err(err("non-ASCII character"));
-                }
+            } else if !bytes[i].is_ascii() {
+                return err("non-ASCII character");
             }
-
             if at_end {
                 break;
             }
             i += 1;
         }
-
         if label_count < 2 {
-            return Err(err("must have at least two labels"));
+            return err("must have at least two labels");
         }
-
-        // TLD (last label) must start with a letter (not a digit).
-        let Some(last_dot) = raw.rfind('.') else {
-            return Err(err("must have at least two labels"));
-        };
-        let tld = &raw[last_dot + 1..];
-        if !tld.as_bytes()[0].is_ascii_alphabetic() {
-            return Err(err("TLD must start with a letter"));
-        }
-
-        Ok(())
+        err("TLD must start with a letter")
     }
 }
 
 impl TryFrom<&str> for Handle {
     type Error = SyntaxError;
 
+    #[inline]
     fn try_from(raw: &str) -> Result<Self, Self::Error> {
         Self::validate(raw)?;
-        Ok(Handle(raw.to_ascii_lowercase()))
+        Ok(Handle(SmallString::from_ascii_lowercase(raw)))
     }
 }
 
 impl FromStr for Handle {
     type Err = SyntaxError;
 
+    #[inline]
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Handle::try_from(s)
     }
@@ -148,12 +163,7 @@ impl Serialize for Handle {
     }
 }
 
-impl<'de> Deserialize<'de> for Handle {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        Handle::try_from(s.as_str()).map_err(serde::de::Error::custom)
-    }
-}
+super::impl_str_deserialize!(Handle, "an AT Protocol handle");
 
 #[cfg(test)]
 #[allow(

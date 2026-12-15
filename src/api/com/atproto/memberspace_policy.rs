@@ -29,7 +29,7 @@ pub struct MemberspacePolicy {
 
 impl MemberspacePolicy {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(48);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -157,60 +157,73 @@ impl MemberspacePolicy {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x6a\x70\x75\x62\x6c\x69\x63\x52\x65\x61\x64", |decoder| {
+            field_public_read = Some(decoder.bool()?);
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x61\x6c\x6c\x6f\x77\x65\x64\x41\x70\x70\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_allowed_apps.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_allowed_apps.push(arr.decoder.text()?.to_owned());
+                }
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6b\x70\x75\x62\x6c\x69\x63\x57\x72\x69\x74\x65",
+            |decoder| {
+                field_public_write = Some(decoder.bool()?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6d\x70\x75\x62\x6c\x69\x73\x68\x50\x6f\x6c\x69\x63\x79",
+            |decoder| {
+                field_publish_policy = Some(decoder.bool()?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6e\x70\x75\x62\x6c\x69\x73\x68\x4d\x65\x6d\x62\x65\x72\x73",
+            |decoder| {
+                field_publish_members = Some(decoder.bool()?);
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "publicRead" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_public_read = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
+                b"publicRead" => {
+                    field_public_read = Some(decoder.bool()?);
+                }
+                b"allowedApps" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_allowed_apps.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_allowed_apps.push(arr.decoder.text()?.to_owned());
                     }
                 }
-                "allowedApps" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_allowed_apps.push(s.to_string());
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor(
-                                    "expected text in array".into(),
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
+                b"publicWrite" => {
+                    field_public_write = Some(decoder.bool()?);
                 }
-                "publicWrite" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_public_write = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                b"publishPolicy" => {
+                    field_publish_policy = Some(decoder.bool()?);
                 }
-                "publishPolicy" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_publish_policy = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
-                }
-                "publishMembers" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_publish_members = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                b"publishMembers" => {
+                    field_publish_members = Some(decoder.bool()?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -362,30 +375,17 @@ impl<'a> MemberspacePolicyCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x6a\x70\x75\x62\x6c\x69\x63\x52\x65\x61\x64", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Bool(b) = value {
-                field_public_read = Some(b);
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-            }
+            field_public_read = Some(decoder.bool()?);
             Ok(())
         })?;
         entries.try_field(
             b"\x6b\x61\x6c\x6c\x6f\x77\x65\x64\x41\x70\x70\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        if let crate::cbor::Value::Text(s) = item {
-                            field_allowed_apps.push(s.to_string());
-                        } else {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected text in array".into(),
-                            ));
-                        }
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_allowed_apps.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_allowed_apps.push(arr.decoder.text()?.to_owned());
                 }
                 Ok(())
             },
@@ -393,95 +393,50 @@ impl<'a> MemberspacePolicyCborView<'a> {
         entries.try_field(
             b"\x6b\x70\x75\x62\x6c\x69\x63\x57\x72\x69\x74\x65",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Bool(b) = value {
-                    field_public_write = Some(b);
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                }
+                field_public_write = Some(decoder.bool()?);
                 Ok(())
             },
         )?;
         entries.try_field(
             b"\x6d\x70\x75\x62\x6c\x69\x73\x68\x50\x6f\x6c\x69\x63\x79",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Bool(b) = value {
-                    field_publish_policy = Some(b);
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                }
+                field_publish_policy = Some(decoder.bool()?);
                 Ok(())
             },
         )?;
         entries.try_field(
             b"\x6e\x70\x75\x62\x6c\x69\x73\x68\x4d\x65\x6d\x62\x65\x72\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Bool(b) = value {
-                    field_publish_members = Some(b);
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                }
+                field_publish_members = Some(decoder.bool()?);
                 Ok(())
             },
         )?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"publicRead" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_public_read = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_public_read = Some(decoder.bool()?);
                 }
                 b"allowedApps" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_allowed_apps.push(s.to_string());
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor(
-                                    "expected text in array".into(),
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_allowed_apps.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_allowed_apps.push(arr.decoder.text()?.to_owned());
                     }
                 }
                 b"publicWrite" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_public_write = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_public_write = Some(decoder.bool()?);
                 }
                 b"publishPolicy" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_publish_policy = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_publish_policy = Some(decoder.bool()?);
                 }
                 b"publishMembers" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_publish_members = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_publish_members = Some(decoder.bool()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

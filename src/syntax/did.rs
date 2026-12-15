@@ -2,10 +2,10 @@ use std::borrow::Borrow;
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Serialize, Serializer};
 
 use super::small_string::SmallString;
-use crate::syntax::SyntaxError;
+use crate::syntax::{CC_DID_IDENT, CC_LOWER, CHAR_LUT, SyntaxError};
 
 /// A validated AT Protocol DID (Decentralized Identifier).
 ///
@@ -54,71 +54,76 @@ impl Borrow<str> for Did {
 }
 
 impl Did {
+    #[inline]
+    pub(crate) fn check_bytes(b: &[u8]) -> bool {
+        if b.len() < 7 || b.len() > 2048 || !b.starts_with(b"did:") {
+            return false;
+        }
+        let mut i = 4usize;
+        while i < b.len() && (CHAR_LUT[b[i] as usize] & CC_LOWER) != 0 {
+            i += 1;
+        }
+        if i == 4 || i + 1 >= b.len() || b[i] != b':' || b[b.len() - 1] == b':' {
+            return false;
+        }
+        b[i + 1..]
+            .iter()
+            .all(|&c| (CHAR_LUT[c as usize] & CC_DID_IDENT) != 0)
+    }
+
+    #[inline]
     pub(crate) fn validate(raw: &str) -> Result<(), SyntaxError> {
+        if Self::check_bytes(raw.as_bytes()) {
+            return Ok(());
+        }
+        Err(Self::validate_slow(raw))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn validate_slow(raw: &str) -> SyntaxError {
         let err = |msg: &str| SyntaxError::InvalidDid(format!("{raw:?}: {msg}"));
 
         if raw.is_empty() {
-            return Err(err("empty"));
+            return err("empty");
         }
         if raw.len() > 2048 {
-            return Err(err("too long"));
+            return err("too long");
         }
-
-        // Must start with "did:".
         if !raw.starts_with("did:") {
-            return Err(err("must start with \"did:\""));
+            return err("must start with \"did:\"");
         }
-
-        // Validate method: one or more lowercase ASCII letters, terminated by ':'.
         let after_prefix = &raw[4..];
-        let method_end = after_prefix
-            .bytes()
-            .position(|b| b == b':')
-            .ok_or_else(|| err("missing identifier after method"))?;
-
+        let Some(method_end) = after_prefix.bytes().position(|b| b == b':') else {
+            return err("missing identifier after method");
+        };
         if method_end == 0 {
-            return Err(err("empty method"));
+            return err("empty method");
         }
-
         for b in after_prefix[..method_end].bytes() {
             if !b.is_ascii_lowercase() {
-                return Err(err("method must be lowercase alpha"));
+                return err("method must be lowercase alpha");
             }
         }
-
-        // after_prefix[method_end] == ':', so identifier starts at method_end + 1.
-        let ident_start = 4 + method_end + 1; // absolute index into raw
+        let ident_start = 4 + method_end + 1;
         if ident_start >= raw.len() {
-            return Err(err("empty identifier"));
+            return err("empty identifier");
         }
-
         let ident = &raw[ident_start..];
-
-        // Validate identifier characters: [a-zA-Z0-9._:-]
-        // A reduction lets LLVM vectorize validation of longer identifiers.
-        // The length is bounded above; all bytes are still checked.
         if !ident
             .bytes()
-            .fold(true, |valid, b| valid & is_did_ident_char(b))
+            .all(|b| (CHAR_LUT[b as usize] & CC_DID_IDENT) != 0)
         {
-            return Err(err("invalid character in identifier"));
+            return err("invalid character in identifier");
         }
-
-        // Last character cannot be ':'.
-        let Some(&last) = ident.as_bytes().last() else {
-            return Err(err("empty identifier"));
-        };
-        if last == b':' {
-            return Err(err("identifier cannot end with ':'"));
-        }
-
-        Ok(())
+        err("identifier cannot end with ':'")
     }
 }
 
 impl TryFrom<&str> for Did {
     type Error = SyntaxError;
 
+    #[inline]
     fn try_from(raw: &str) -> Result<Self, Self::Error> {
         Self::validate(raw)?;
         Ok(Did(SmallString::from(raw)))
@@ -128,6 +133,7 @@ impl TryFrom<&str> for Did {
 impl FromStr for Did {
     type Err = SyntaxError;
 
+    #[inline]
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Did::try_from(s)
     }
@@ -139,17 +145,7 @@ impl Serialize for Did {
     }
 }
 
-impl<'de> Deserialize<'de> for Did {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        Did::try_from(s.as_str()).map_err(serde::de::Error::custom)
-    }
-}
-
-#[inline]
-fn is_did_ident_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b':' || b == b'-'
-}
+super::impl_str_deserialize!(Did, "an AT Protocol DID");
 
 #[cfg(test)]
 #[allow(

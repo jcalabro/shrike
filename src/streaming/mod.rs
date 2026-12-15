@@ -98,6 +98,248 @@ impl From<crate::sync::VerifierError> for StreamError {
 /// Returns [`StreamError`] if the frame is malformed, the type is unknown,
 /// or required fields are missing.
 pub fn parse_firehose_frame(data: &[u8]) -> Result<Event, StreamError> {
+    if let Some(ev) = try_parse_firehose_fast(data) {
+        return Ok(ev);
+    }
+    parse_firehose_frame_slow(data)
+}
+
+/// Zero-`Value`-allocation streaming fast path for valid ATProto firehose frames
+/// (`#commit`, `#identity`, `#account`). Falls back to `parse_firehose_frame_slow`
+/// on malformed/error/unknown frames for identical error diagnostics.
+fn try_parse_firehose_fast(data: &[u8]) -> Option<Event> {
+    use crate::cbor::Decoder;
+    use crate::cbor::decode::ErrKind;
+    use crate::syntax::{Did, Handle, Nsid, RecordKey, Tid};
+
+    let mut dec = Decoder::new(data);
+    let hdr_head = dec.read_byte_fast().ok()?;
+    if hdr_head >> 5 != 5 {
+        return None;
+    }
+    let hdr_len = dec
+        .collection_len_fast(hdr_head & 0x1f, ErrKind::MapTooLong)
+        .ok()?;
+    let mut op: Option<i64> = None;
+    let mut type_tag: Option<&str> = None;
+    let mut prev_key: &[u8] = &[];
+    for _ in 0..hdr_len {
+        let k = dec.read_map_key_bytes_fast(&mut prev_key).ok()?;
+        match k {
+            b"op" => op = Some(dec.i64().ok()?),
+            b"t" => type_tag = Some(dec.text().ok()?),
+            _ => {
+                crate::cbor::decode::utf8_fast(k).ok()?;
+                dec.skip_value().ok()?;
+            }
+        }
+    }
+    if op != Some(1) {
+        return None;
+    }
+    let type_tag = type_tag?;
+
+    let body_head = dec.read_byte_fast().ok()?;
+    if body_head >> 5 != 5 {
+        return None;
+    }
+    let body_len = dec
+        .collection_len_fast(body_head & 0x1f, ErrKind::MapTooLong)
+        .ok()?;
+    let mut prev_body_key: &[u8] = &[];
+
+    let event = match type_tag {
+        "#commit" => {
+            struct RawOp<'a> {
+                action: &'a str,
+                path: &'a str,
+                cid: Option<crate::cbor::Cid>,
+            }
+            let mut repo_str: Option<&str> = None;
+            let mut did_fallback: Option<&str> = None;
+            let mut rev_str: Option<&str> = None;
+            let mut seq: Option<i64> = None;
+            let mut car_bytes: Option<&[u8]> = None;
+            let mut raw_ops: Vec<RawOp<'_>> = Vec::new();
+
+            for _ in 0..body_len {
+                let k = dec.read_map_key_bytes_fast(&mut prev_body_key).ok()?;
+                match k {
+                    b"did" => did_fallback = Some(dec.text().ok()?),
+                    b"ops" => {
+                        let arr = dec.array_len().ok()?;
+                        raw_ops = Vec::with_capacity(arr.len.min(arr.decoder.remaining() / 4));
+                        for _ in 0..arr.len {
+                            let oh = arr.decoder.read_byte_fast().ok()?;
+                            if oh >> 5 != 5 {
+                                return None;
+                            }
+                            let olen = arr
+                                .decoder
+                                .collection_len_fast(oh & 0x1f, ErrKind::MapTooLong)
+                                .ok()?;
+                            let mut action: Option<&str> = None;
+                            let mut path: Option<&str> = None;
+                            let mut cid: Option<crate::cbor::Cid> = None;
+                            let mut pk: &[u8] = &[];
+                            for _ in 0..olen {
+                                let ok = arr.decoder.read_map_key_bytes_fast(&mut pk).ok()?;
+                                match ok {
+                                    b"cid" => {
+                                        if !arr.decoder.consume_null() {
+                                            cid = Some(arr.decoder.cid().ok()?);
+                                        }
+                                    }
+                                    b"path" => path = Some(arr.decoder.text().ok()?),
+                                    b"action" => action = Some(arr.decoder.text().ok()?),
+                                    _ => {
+                                        crate::cbor::decode::utf8_fast(ok).ok()?;
+                                        arr.decoder.skip_value().ok()?;
+                                    }
+                                }
+                            }
+                            raw_ops.push(RawOp {
+                                action: action?,
+                                path: path?,
+                                cid,
+                            });
+                        }
+                    }
+                    b"rev" => rev_str = Some(dec.text().ok()?),
+                    b"seq" => seq = Some(dec.i64().ok()?),
+                    b"repo" => repo_str = Some(dec.text().ok()?),
+                    b"blocks" => car_bytes = Some(dec.bytes().ok()?),
+                    _ => {
+                        crate::cbor::decode::utf8_fast(k).ok()?;
+                        dec.skip_value().ok()?;
+                    }
+                }
+            }
+            if !dec.is_empty() {
+                return None;
+            }
+            let did = Did::try_from(repo_str.or(did_fallback)?).ok()?;
+            let rev = Tid::try_from(rev_str?).ok()?;
+            let seq = seq?;
+            let blocks = match car_bytes {
+                Some(car) => {
+                    let (_roots, parsed_blocks) = crate::car::read_slice(car).ok()?;
+                    for block in &parsed_blocks {
+                        if crate::cbor::Cid::compute(block.cid.codec(), block.data) != block.cid {
+                            return None;
+                        }
+                    }
+                    CommitBlocks::new(parsed_blocks)
+                }
+                None => CommitBlocks::Few(Vec::new()),
+            };
+            let mut operations = Vec::with_capacity(raw_ops.len());
+            for rop in raw_ops {
+                let (col_s, rk_s) = rop.path.split_once('/')?;
+                let collection = Nsid::try_from(col_s).ok()?;
+                let rkey = RecordKey::try_from(rk_s).ok()?;
+                let op = match rop.action {
+                    "create" => {
+                        let cid = rop.cid?;
+                        let record = blocks.get(&cid)?.to_vec();
+                        event::Operation::Create {
+                            collection,
+                            rkey,
+                            cid,
+                            record,
+                        }
+                    }
+                    "update" => {
+                        let cid = rop.cid?;
+                        let record = blocks.get(&cid)?.to_vec();
+                        event::Operation::Update {
+                            collection,
+                            rkey,
+                            cid,
+                            record,
+                        }
+                    }
+                    "delete" => event::Operation::Delete { collection, rkey },
+                    _ => return None,
+                };
+                operations.push(op);
+            }
+            return Some(Event::Commit {
+                did,
+                rev,
+                seq,
+                operations,
+            });
+        }
+        "#identity" => {
+            let mut did_s: Option<&str> = None;
+            let mut repo_s: Option<&str> = None;
+            let mut seq: Option<i64> = None;
+            let mut handle_s: Option<&str> = None;
+            for _ in 0..body_len {
+                let k = dec.read_map_key_bytes_fast(&mut prev_body_key).ok()?;
+                match k {
+                    b"did" => did_s = Some(dec.text().ok()?),
+                    b"seq" => seq = Some(dec.i64().ok()?),
+                    b"repo" => repo_s = Some(dec.text().ok()?),
+                    b"handle" => {
+                        if !dec.consume_null() {
+                            handle_s = Some(dec.text().ok()?);
+                        }
+                    }
+                    _ => {
+                        crate::cbor::decode::utf8_fast(k).ok()?;
+                        dec.skip_value().ok()?;
+                    }
+                }
+            }
+            if !dec.is_empty() {
+                return None;
+            }
+            let did = Did::try_from(did_s.or(repo_s)?).ok()?;
+            let handle = handle_s.and_then(|h| Handle::try_from(h).ok());
+            Event::Identity {
+                did,
+                seq: seq?,
+                handle,
+            }
+        }
+        "#account" => {
+            let mut did_s: Option<&str> = None;
+            let mut repo_s: Option<&str> = None;
+            let mut seq: Option<i64> = None;
+            let mut active = false;
+            for _ in 0..body_len {
+                let k = dec.read_map_key_bytes_fast(&mut prev_body_key).ok()?;
+                match k {
+                    b"did" => did_s = Some(dec.text().ok()?),
+                    b"seq" => seq = Some(dec.i64().ok()?),
+                    b"repo" => repo_s = Some(dec.text().ok()?),
+                    b"active" => active = dec.bool().ok()?,
+                    _ => {
+                        crate::cbor::decode::utf8_fast(k).ok()?;
+                        dec.skip_value().ok()?;
+                    }
+                }
+            }
+            if !dec.is_empty() {
+                return None;
+            }
+            let did = Did::try_from(did_s.or(repo_s)?).ok()?;
+            Event::Account {
+                did,
+                seq: seq?,
+                active,
+            }
+        }
+        _ => return None,
+    };
+
+    Some(event)
+}
+
+#[cold]
+fn parse_firehose_frame_slow(data: &[u8]) -> Result<Event, StreamError> {
     use crate::cbor::Decoder;
     use crate::syntax::{Did, Handle, Tid};
 

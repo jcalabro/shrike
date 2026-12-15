@@ -2,8 +2,9 @@ use std::borrow::Borrow;
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Serialize, Serializer};
 
+use super::small_string::SmallString;
 use crate::syntax::SyntaxError;
 
 /// A validated BCP-47 language tag ([RFC 5646]).
@@ -21,7 +22,7 @@ use crate::syntax::SyntaxError;
 ///
 /// [RFC 5646]: https://www.rfc-editor.org/rfc/rfc5646.html
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Language(String);
+pub struct Language(SmallString<22>);
 
 impl Language {
     /// Returns the inner string slice.
@@ -49,28 +50,58 @@ impl Borrow<str> for Language {
 }
 
 impl Language {
-    pub(crate) fn validate(raw: &str) -> Result<(), SyntaxError> {
-        if !GRANDFATHERED.contains(&raw) && !is_langtag_or_private_use(raw) {
-            return Err(SyntaxError::InvalidLanguage(format!(
-                "{raw:?}: not a valid BCP-47 language tag"
-            )));
+    #[inline]
+    pub(crate) fn check_str(raw: &str) -> bool {
+        let b = raw.as_bytes();
+        // Fast path: 98%+ of ATProto language tags are 2- or 3-letter primary subtags ("en", "ja").
+        if (b.len() == 2 || b.len() == 3) && b.iter().all(|c| c.is_ascii_lowercase()) {
+            return true;
         }
-        Ok(())
+        // Fast path: "xx-YY" (e.g. "en-US", "pt-BR").
+        if let &[l0, l1, b'-', r0, r1] = b
+            && l0.is_ascii_lowercase()
+            && l1.is_ascii_lowercase()
+            && r0.is_ascii_alphabetic()
+            && r1.is_ascii_alphabetic()
+        {
+            return true;
+        }
+        Self::check_str_full(raw)
+    }
+
+    fn check_str_full(raw: &str) -> bool {
+        GRANDFATHERED.contains(&raw) || is_langtag_or_private_use(raw)
+    }
+
+    #[inline]
+    pub(crate) fn validate(raw: &str) -> Result<(), SyntaxError> {
+        if Self::check_str(raw) {
+            return Ok(());
+        }
+        Err(Self::validate_err(raw))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn validate_err(raw: &str) -> SyntaxError {
+        SyntaxError::InvalidLanguage(format!("{raw:?}: not a valid BCP-47 language tag"))
     }
 }
 
 impl TryFrom<&str> for Language {
     type Error = SyntaxError;
 
+    #[inline]
     fn try_from(raw: &str) -> Result<Self, Self::Error> {
         Self::validate(raw)?;
-        Ok(Language(raw.to_owned()))
+        Ok(Language(SmallString::from(raw)))
     }
 }
 
 impl FromStr for Language {
     type Err = SyntaxError;
 
+    #[inline]
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Language::try_from(s)
     }
@@ -82,12 +113,7 @@ impl Serialize for Language {
     }
 }
 
-impl<'de> Deserialize<'de> for Language {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        Language::try_from(s.as_str()).map_err(serde::de::Error::custom)
-    }
-}
+super::impl_str_deserialize!(Language, "a BCP-47 language tag");
 
 /// The RFC 5646 §2.1 irregular and regular grandfathered tags, matched
 /// case-sensitively as the reference does.
@@ -143,23 +169,39 @@ fn is_langtag_or_private_use(raw: &str) -> bool {
     tags.next_if(|t| t.len() == 4 && is_alpha(t));
     tags.next_if(|t| (t.len() == 2 && is_alpha(t)) || (t.len() == 3 && is_digit(t)));
 
-    let mut variants: Vec<&str> = Vec::new();
+    let mut variants_stack = [""; 8];
+    let mut variants_len = 0usize;
+    let mut variants_heap: Vec<&str> = Vec::new();
     while let Some(v) = tags.next_if(|t| is_variant(t)) {
-        if variants.iter().any(|seen| seen.eq_ignore_ascii_case(v)) {
+        if variants_stack[..variants_len]
+            .iter()
+            .chain(variants_heap.iter())
+            .any(|seen| seen.eq_ignore_ascii_case(v))
+        {
             return false;
         }
-        variants.push(v);
+        if variants_len < variants_stack.len() {
+            variants_stack[variants_len] = v;
+            variants_len += 1;
+        } else {
+            variants_heap.push(v);
+        }
     }
 
-    let mut singletons: Vec<u8> = Vec::new();
+    let mut singletons_mask: u64 = 0;
     while let Some(s) =
         tags.next_if(|t| t.len() == 1 && is_alnum(t) && !t.eq_ignore_ascii_case("x"))
     {
-        let s = s.as_bytes()[0].to_ascii_lowercase();
-        if singletons.contains(&s) {
+        let c = s.as_bytes()[0].to_ascii_lowercase();
+        let bit = if c.is_ascii_digit() {
+            1u64 << (c - b'0')
+        } else {
+            1u64 << (10 + (c - b'a'))
+        };
+        if (singletons_mask & bit) != 0 {
             return false;
         }
-        singletons.push(s);
+        singletons_mask |= bit;
         let mut subtags = 0;
         while tags
             .next_if(|t| (2..=8).contains(&t.len()) && is_alnum(t))

@@ -2,10 +2,16 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::car::{Block, SliceReader};
+#[cfg(test)]
+use crate::car::Block;
+use crate::car::{BlockRef, SliceReader, Writer as CarWriter};
 use crate::cbor::cid::{CidMap, FastHashState};
 use crate::cbor::{Cid, Codec};
 use crate::crypto::SigningKey;
+use crate::mst::node::decode_node_borrowed;
+use crate::mst::tree::{
+    MAX_DEPTH as MST_MAX_DEPTH, Place as MstPlace, for_each_borrowed_key, out_of_place, too_deep,
+};
 use crate::mst::{BlockSource, DetachedTree, MstError};
 use crate::syntax::{Did, Nsid, RecordKey, TidClock};
 
@@ -27,7 +33,7 @@ pub struct Repo<S: RepoStore = MemRepoStore> {
     store: S,
     tree: DetachedTree,
     /// Record blocks written since the last commit.
-    records: HashMap<Cid, Vec<u8>>,
+    records: CidMap<Vec<u8>>,
     /// Records changed since the last commit, by MST key.
     staged: BTreeMap<String, Staged>,
     /// MST changes flushed from the tree but not yet accepted by the store.
@@ -75,10 +81,10 @@ impl Repo<MemRepoStore> {
             [root] => *root,
             roots => return Err(RepoError::RootCount(roots.len())),
         };
-        // Blocks stay borrowed from `car` until the reachable ones are copied
-        // once directly into the MemRepoStore's CidMap (avoiding the
-        // intermediate BTreeMap + double Vec<u8> clone in generic `import_car`).
-        let mut blocks = CidMap::default();
+        // Pre-size CidMap (~240 bytes per average block in an ATProto repo CAR)
+        // to eliminate repeated rehash/grow steps while scanning the CAR.
+        let mut blocks =
+            CidMap::with_capacity_and_hasher((car.len() / 240).max(16), FastHashState::default());
         for block in reader {
             let block = block?;
             if Cid::compute(block.cid.codec(), block.data) != block.cid {
@@ -107,7 +113,7 @@ impl Repo<MemRepoStore> {
             clock,
             store: MemRepoStore::from_parts(store_blocks, root),
             tree: DetachedTree::load(commit.data),
-            records: HashMap::new(),
+            records: CidMap::default(),
             staged: BTreeMap::new(),
             unsaved: Unsaved::default(),
             head: Some(Head { cid: root, commit }),
@@ -141,7 +147,7 @@ impl<S: RepoStore> Repo<S> {
             clock,
             store,
             tree: DetachedTree::load(commit.data),
-            records: HashMap::new(),
+            records: CidMap::default(),
             staged: BTreeMap::new(),
             unsaved: Unsaved::default(),
             head: Some(Head { cid, commit }),
@@ -210,7 +216,7 @@ impl<S: RepoStore> Repo<S> {
             clock,
             store,
             tree: DetachedTree::new(),
-            records: HashMap::new(),
+            records: CidMap::default(),
             staged: BTreeMap::new(),
             unsaved: Unsaved::default(),
             head: None,
@@ -278,10 +284,18 @@ impl<S: RepoStore> Repo<S> {
         record: &[u8],
     ) -> Result<Cid, RepoError> {
         let key = mst_key(collection, rkey);
-        if self.tree.get(&StoreSource(&self.store), &key)?.is_some() {
-            return Err(RepoError::RecordExists(key));
-        }
-        self.put(collection, rkey, key, record)
+        let cid = Cid::compute(Codec::Drisl, record);
+        let src = StoreSource(&self.store);
+        let prev = match self
+            .tree
+            .insert_checked(&src, key.clone(), cid, Some(false))?
+        {
+            Ok(prev) => prev,
+            Err(existing) => return Err(RepoError::RecordExists(existing)),
+        };
+        self.records.insert(cid, record.to_vec());
+        self.stage(collection, rkey, key, prev, Some(cid));
+        Ok(cid)
     }
 
     /// Update an existing record. Fails if the record key does not exist.
@@ -292,10 +306,18 @@ impl<S: RepoStore> Repo<S> {
         record: &[u8],
     ) -> Result<Cid, RepoError> {
         let key = mst_key(collection, rkey);
-        if self.tree.get(&StoreSource(&self.store), &key)?.is_none() {
-            return Err(RepoError::RecordNotFound(key));
-        }
-        self.put(collection, rkey, key, record)
+        let cid = Cid::compute(Codec::Drisl, record);
+        let src = StoreSource(&self.store);
+        let prev = match self
+            .tree
+            .insert_checked(&src, key.clone(), cid, Some(true))?
+        {
+            Ok(prev) => prev,
+            Err(missing) => return Err(RepoError::RecordNotFound(missing)),
+        };
+        self.records.insert(cid, record.to_vec());
+        self.stage(collection, rkey, key, prev, Some(cid));
+        Ok(cid)
     }
 
     /// Delete a record. Fails if the record key does not exist.
@@ -384,7 +406,8 @@ impl<S: RepoStore> Repo<S> {
             return Err(RepoError::MissingBlock(*cid));
         }
 
-        let mut exists: HashMap<&str, bool> = HashMap::new();
+        let mut exists: HashMap<&str, bool, FastHashState> =
+            HashMap::with_capacity_and_hasher(writes.len(), FastHashState::default());
         for (write, key) in writes.iter().zip(&keys) {
             let present = match exists.get(key.as_str()) {
                 Some(&present) => present,
@@ -402,8 +425,9 @@ impl<S: RepoStore> Repo<S> {
             };
             exists.insert(key, after);
         }
+        drop(exists);
 
-        for write in writes {
+        for (write, key) in writes.iter().zip(keys) {
             match write {
                 WriteOp::Create {
                     collection,
@@ -415,9 +439,15 @@ impl<S: RepoStore> Repo<S> {
                     rkey,
                     record,
                 } => {
-                    self.put(collection, rkey, mst_key(collection, rkey), record)?;
+                    self.put(collection, rkey, key, record)?;
                 }
-                WriteOp::Delete { collection, rkey } => self.delete(collection, rkey)?,
+                WriteOp::Delete { collection, rkey } => {
+                    let src = StoreSource(&self.store);
+                    match self.tree.remove(&src, &key)? {
+                        None => return Err(RepoError::RecordNotFound(key)),
+                        Some(prev) => self.stage(collection, rkey, key, Some(prev), None),
+                    }
+                }
             }
         }
         self.commit(key)
@@ -561,46 +591,37 @@ impl<S: RepoStore> Repo<S> {
     pub fn export_car(&self) -> Result<Vec<u8>, RepoError> {
         let head = self.head.as_ref().ok_or(RepoError::NoCommit)?;
         let src = StoreSource(&self.store);
-        let commit = src
+        let commit_data = src
             .read_block(&head.cid)?
-            .ok_or(RepoError::MissingBlock(head.cid))?
-            .into_owned();
-        let mut blocks = vec![Block {
+            .ok_or(RepoError::MissingBlock(head.cid))?;
+        let mut out = Vec::with_capacity(64 * 1024);
+        let mut writer = CarWriter::new(&mut out, &[head.cid])?;
+        writer.write_block_ref(BlockRef {
             cid: head.cid,
-            data: commit,
-        }];
-        blocks.extend(
-            reachable_blocks(&src, head.commit.data)?
-                .into_iter()
-                .map(|(cid, data)| Block { cid, data }),
-        );
-        Ok(crate::car::write_all(&[head.cid], &blocks)?)
+            data: &commit_data,
+        })?;
+        drop(commit_data);
+        stream_export_mst(&src, head.commit.data, &mut writer)?;
+        Ok(out)
     }
 
     /// List all records in a collection, returned as (record_key, cid) pairs.
     pub fn list(&mut self, collection: &Nsid) -> Result<Vec<(RecordKey, Cid)>, RepoError> {
         let col_str = collection.as_str();
-        // Pre-compute prefix length: "{collection}/" — avoids format! + String alloc
         let prefix_len = col_str.len() + 1; // +1 for '/'
         let mut results = Vec::new();
         let mut invalid = None;
 
         let src = StoreSource(&self.store);
         self.tree
-            .walk(&src, |key, cid| {
-                // Fast prefix check: verify length, then collection match, then '/' separator
-                if key.len() > prefix_len
-                    && key.as_bytes()[col_str.len()] == b'/'
-                    && key.as_bytes()[..col_str.len()] == *col_str.as_bytes()
-                {
-                    // A valid MST key can still be an invalid record key,
-                    // such as "..", in a repository built elsewhere.
-                    let Ok(rkey) = RecordKey::try_from(&key[prefix_len..]) else {
-                        invalid = Some(RepoError::InvalidPath(key.to_owned()));
-                        return Err(MstError::InvalidNode(key.to_owned()));
-                    };
-                    results.push((rkey, cid));
-                }
+            .walk_collection(&src, col_str, |key, cid| {
+                // `walk_collection` yields only keys in `["{col}/", "{col}0")`,
+                // so every yielded key begins with `"{col}/"`.
+                let Ok(rkey) = RecordKey::try_from(&key[prefix_len..]) else {
+                    invalid = Some(RepoError::InvalidPath(key.to_owned()));
+                    return Err(MstError::InvalidNode(key.to_owned()));
+                };
+                results.push((rkey, cid));
                 Ok(())
             })
             .map_err(|e| invalid.take().unwrap_or_else(|| e.into()))?;
@@ -609,54 +630,290 @@ impl<S: RepoStore> Repo<S> {
     }
 }
 
-/// Every block reachable from the MST at `root`, inserted once into a `CidMap`,
-/// failing if any is missing. Avoids the intermediate `Vec`, `HashSet`, and
-/// `BTreeMap` allocations used by ordered `reachable_blocks`.
-fn reachable_block_map(blocks: &CidMap<&[u8]>, root: Cid) -> Result<CidMap<Vec<u8>>, RepoError> {
-    struct MapRecorder<'a> {
-        src: &'a CidMap<&'a [u8]>,
-        out: RefCell<CidMap<Vec<u8>>>,
-    }
-    impl BlockSource for MapRecorder<'_> {
-        fn read_block(&self, cid: &Cid) -> Result<Option<Cow<'_, [u8]>>, MstError> {
-            let Some(&data) = self.src.get(cid) else {
-                return Ok(None);
-            };
-            self.out
-                .borrow_mut()
-                .entry(*cid)
-                .or_insert_with(|| data.to_vec());
-            Ok(Some(Cow::Borrowed(data)))
+/// Stack-backed per-node key arena for zero-allocation recursive MST traversal
+/// (`<= 16` entries and `<= 1024` total key bytes fit on stack with heap fallback).
+#[allow(clippy::large_enum_variant)]
+enum NodeKeys {
+    Stack {
+        buf: [u8; 1024],
+        spans: [(u16, u16); 16],
+        count: usize,
+    },
+    Heap {
+        buf: String,
+        spans: Vec<(usize, usize)>,
+    },
+}
+
+impl NodeKeys {
+    #[inline]
+    fn get(&self, idx: usize) -> Option<&str> {
+        match self {
+            NodeKeys::Stack { buf, spans, count } => {
+                if idx >= *count {
+                    return None;
+                }
+                let (s, e) = spans[idx];
+                std::str::from_utf8(&buf[usize::from(s)..usize::from(e)]).ok()
+            }
+            NodeKeys::Heap { buf, spans } => {
+                let &(s, e) = spans.get(idx)?;
+                buf.get(s..e)
+            }
         }
     }
 
-    let recorder = MapRecorder {
-        src: blocks,
-        out: RefCell::new(CidMap::with_capacity_and_hasher(
-            blocks.len().saturating_add(1),
-            FastHashState::default(),
-        )),
-    };
-    let mut leaf_err = None;
-    DetachedTree::load(root)
-        .walk(&recorder, |_, cid| {
-            let mut out = recorder.out.borrow_mut();
-            if out.contains_key(&cid) {
-                return Ok(());
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            NodeKeys::Stack { count, .. } => *count,
+            NodeKeys::Heap { spans, .. } => spans.len(),
+        }
+    }
+}
+
+fn validate_and_pack_keys(
+    entries: &[crate::mst::node::BorrowedEntry<'_>],
+    at: MstPlace<'_>,
+) -> Result<NodeKeys, MstError> {
+    if entries.len() <= 16 {
+        let mut buf = [0u8; 1024];
+        let mut spans = [(0u16, 0u16); 16];
+        let mut cursor = 0usize;
+        let mut overflow = false;
+        for_each_borrowed_key(entries, |i, _, key| {
+            if !overflow && cursor + key.len() <= buf.len() {
+                buf[cursor..cursor + key.len()].copy_from_slice(key.as_bytes());
+                spans[i] = (cursor as u16, (cursor + key.len()) as u16);
+                cursor += key.len();
+            } else {
+                overflow = true;
             }
-            match blocks.get(&cid) {
-                Some(&data) => {
-                    out.insert(cid, data.to_vec());
-                }
-                None => {
-                    leaf_err = Some(RepoError::MissingBlock(cid));
-                    return Err(MstError::BlockNotFound(cid.to_string()));
+        })?;
+        if !overflow {
+            let keys = NodeKeys::Stack {
+                buf,
+                spans,
+                count: entries.len(),
+            };
+            check_ends(&keys, at)?;
+            return Ok(keys);
+        }
+    }
+
+    let mut buf = String::with_capacity(entries.len() * 40);
+    let mut spans = Vec::with_capacity(entries.len());
+    for_each_borrowed_key(entries, |_, _, key| {
+        let s = buf.len();
+        buf.push_str(key);
+        spans.push((s, buf.len()));
+    })?;
+    let keys = NodeKeys::Heap { buf, spans };
+    check_ends(&keys, at)?;
+    Ok(keys)
+}
+
+#[inline]
+fn check_ends(keys: &NodeKeys, at: MstPlace<'_>) -> Result<(), MstError> {
+    let n = keys.len();
+    if let Some(first) = keys.get(0)
+        && !at.admits(first)
+    {
+        return Err(out_of_place(first));
+    }
+    if n > 1
+        && let Some(last) = keys.get(n - 1)
+        && !at.admits(last)
+    {
+        return Err(out_of_place(last));
+    }
+    Ok(())
+}
+
+/// Zero-Tree-Allocation streaming MST reachability validator for `Repo::load_car`.
+/// Enforces all `DetachedTree` invariants (`MAX_DEPTH`, `Place` key bounds,
+/// prefix reconstruction, UTF-8, `is_valid_key`, intra-node ordering, and
+/// DAG single-link uniqueness) without allocating `Node`s, `Entry`s, or running
+/// SHA-256 `height_for_key`.
+fn reachable_block_map(blocks: &CidMap<&[u8]>, root: Cid) -> Result<CidMap<Vec<u8>>, RepoError> {
+    let mut out =
+        CidMap::with_capacity_and_hasher(blocks.len().saturating_add(1), FastHashState::default());
+    let mut visited_nodes: HashSet<Cid, FastHashState> =
+        HashSet::with_capacity_and_hasher((blocks.len() / 4).max(16), FastHashState::default());
+    visited_nodes.insert(root);
+
+    fn visit_node(
+        blocks: &CidMap<&[u8]>,
+        cid: Cid,
+        at: MstPlace<'_>,
+        visited_nodes: &mut HashSet<Cid, FastHashState>,
+        out: &mut CidMap<Vec<u8>>,
+    ) -> Result<(), RepoError> {
+        if at.depth > MST_MAX_DEPTH {
+            return Err(too_deep(cid).into());
+        }
+        let Some(&data) = blocks.get(&cid) else {
+            return Err(MstError::BlockNotFound(cid.to_string()).into());
+        };
+        out.entry(cid).or_insert_with(|| data.to_vec());
+
+        let nd = decode_node_borrowed(data)?;
+        let entries = nd.entries.as_slice();
+
+        for child in nd
+            .left
+            .iter()
+            .chain(entries.iter().filter_map(|e| e.right.as_ref()))
+        {
+            if !visited_nodes.insert(*child) {
+                return Err(MstError::InvalidNode(format!(
+                    "node {child} is linked from more than one place"
+                ))
+                .into());
+            }
+        }
+
+        let keys = validate_and_pack_keys(entries, at)?;
+        let next_depth = at.depth + 1;
+
+        if let Some(left_cid) = nd.left {
+            let left_place = MstPlace {
+                depth: next_depth,
+                lo: at.lo,
+                hi: keys.get(0).or(at.hi),
+            };
+            visit_node(blocks, left_cid, left_place, visited_nodes, out)?;
+        }
+
+        for (i, ed) in entries.iter().enumerate() {
+            if let std::collections::hash_map::Entry::Vacant(e) = out.entry(ed.value) {
+                match blocks.get(&ed.value) {
+                    Some(&rec_data) => {
+                        e.insert(rec_data.to_vec());
+                    }
+                    None => return Err(RepoError::MissingBlock(ed.value)),
                 }
             }
-            Ok(())
-        })
-        .map_err(|e| leaf_err.take().unwrap_or_else(|| e.into()))?;
-    Ok(recorder.out.into_inner())
+            if let Some(right_cid) = ed.right {
+                let right_place = MstPlace {
+                    depth: next_depth,
+                    lo: keys.get(i),
+                    hi: keys.get(i + 1).or(at.hi),
+                };
+                visit_node(blocks, right_cid, right_place, visited_nodes, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    visit_node(blocks, root, MstPlace::ROOT, &mut visited_nodes, &mut out)?;
+    Ok(out)
+}
+
+/// Zero-clone streaming MST CAR exporter for `Repo::export_car`: borrows each
+/// MST node and record block directly from `src` (`RepoStore::borrow_block`)
+/// and writes them in canonical key order straight into `writer`.
+fn stream_export_mst<W: std::io::Write>(
+    src: &dyn BlockSource,
+    root: Cid,
+    writer: &mut CarWriter<W>,
+) -> Result<(), RepoError> {
+    let mut visited_nodes: HashSet<Cid, FastHashState> = HashSet::default();
+    let mut leaves: HashSet<Cid, FastHashState> = HashSet::default();
+    visited_nodes.insert(root);
+
+    fn export_node<W: std::io::Write>(
+        src: &dyn BlockSource,
+        cid: Cid,
+        at: MstPlace<'_>,
+        visited_nodes: &mut HashSet<Cid, FastHashState>,
+        leaves: &mut HashSet<Cid, FastHashState>,
+        writer: &mut CarWriter<W>,
+    ) -> Result<(), RepoError> {
+        if at.depth > MST_MAX_DEPTH {
+            return Err(too_deep(cid).into());
+        }
+        let Some(data) = src.read_block(&cid)? else {
+            return Err(MstError::BlockNotFound(cid.to_string()).into());
+        };
+        writer.write_block_ref(BlockRef { cid, data: &data })?;
+
+        let nd = decode_node_borrowed(&data)?;
+        let entries = nd.entries.as_slice();
+        let left_cid = nd.left;
+
+        for child in left_cid
+            .iter()
+            .chain(entries.iter().filter_map(|e| e.right.as_ref()))
+        {
+            if !visited_nodes.insert(*child) {
+                return Err(MstError::InvalidNode(format!(
+                    "node {child} is linked from more than one place"
+                ))
+                .into());
+            }
+        }
+
+        let keys = validate_and_pack_keys(entries, at)?;
+        let mut links_stack = [(Cid::zeroed(), None); 16];
+        let mut links_heap = Vec::new();
+        let links: &[(Cid, Option<Cid>)] = if entries.len() <= 16 {
+            for (slot, e) in links_stack[..entries.len()].iter_mut().zip(entries) {
+                *slot = (e.value, e.right);
+            }
+            &links_stack[..entries.len()]
+        } else {
+            links_heap.reserve(entries.len());
+            for e in entries {
+                links_heap.push((e.value, e.right));
+            }
+            &links_heap
+        };
+        drop(nd);
+        drop(data);
+
+        let next_depth = at.depth + 1;
+        if let Some(l_cid) = left_cid {
+            let left_place = MstPlace {
+                depth: next_depth,
+                lo: at.lo,
+                hi: keys.get(0).or(at.hi),
+            };
+            export_node(src, l_cid, left_place, visited_nodes, leaves, writer)?;
+        }
+
+        for (i, &(val_cid, right_cid)) in links.iter().enumerate() {
+            if leaves.insert(val_cid) {
+                match src.read_block(&val_cid)? {
+                    Some(rec_data) => {
+                        writer.write_block_ref(BlockRef {
+                            cid: val_cid,
+                            data: &rec_data,
+                        })?;
+                    }
+                    None => return Err(RepoError::MissingBlock(val_cid)),
+                }
+            }
+            if let Some(r_cid) = right_cid {
+                let right_place = MstPlace {
+                    depth: next_depth,
+                    lo: keys.get(i),
+                    hi: keys.get(i + 1).or(at.hi),
+                };
+                export_node(src, r_cid, right_place, visited_nodes, leaves, writer)?;
+            }
+        }
+        Ok(())
+    }
+
+    export_node(
+        src,
+        root,
+        MstPlace::ROOT,
+        &mut visited_nodes,
+        &mut leaves,
+        writer,
+    )
 }
 
 /// Every block reachable from the MST at `root`, in key order, failing if

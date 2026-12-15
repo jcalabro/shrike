@@ -5,7 +5,9 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::syntax::spaceref::{MAX_AT_URI_LEN, SPACE_URI_PREFIX};
-use crate::syntax::{AtIdentifier, Did, Handle, Nsid, RecordKey, SpaceRef, SyntaxError};
+use crate::syntax::{
+    AtIdentifier, CC_FRAG, CHAR_LUT, Did, Handle, Nsid, RecordKey, SpaceRef, SyntaxError,
+};
 
 /// A validated AT Protocol URI:
 /// - Public: `"at://<authority>[/<collection>[/<rkey>]][#<fragment>]"`
@@ -271,7 +273,58 @@ impl Borrow<str> for AtUri {
 }
 
 impl AtUri {
+    #[inline]
+    pub(crate) fn check_bytes(raw: &[u8]) -> bool {
+        if raw.is_empty() || raw.len() > MAX_AT_URI_LEN {
+            return false;
+        }
+        let uri = match raw.iter().position(|&b| b == b'#') {
+            Some(hash) => {
+                if !check_fragment_bytes(&raw[hash + 1..]) {
+                    return false;
+                }
+                &raw[..hash]
+            }
+            None => raw,
+        };
+
+        if let Some(rest) = uri.strip_prefix(b"at://") {
+            if rest.is_empty() {
+                return false;
+            }
+            let Some(s1) = rest.iter().position(|&b| b == b'/') else {
+                return AtIdentifier::check_bytes(rest);
+            };
+            if !AtIdentifier::check_bytes(&rest[..s1]) {
+                return false;
+            }
+            let after_auth = &rest[s1 + 1..];
+            if after_auth.is_empty() {
+                return false;
+            }
+            let Some(s2) = after_auth.iter().position(|&b| b == b'/') else {
+                return Nsid::check_bytes(after_auth).is_some();
+            };
+            Nsid::check_bytes(&after_auth[..s2]).is_some()
+                && RecordKey::check_bytes(&after_auth[s2 + 1..])
+        } else if let Some(rest) = uri.strip_prefix(b"at:space/") {
+            check_space_uri_body_bytes(rest)
+        } else {
+            false
+        }
+    }
+
+    #[inline]
     pub(crate) fn validate(raw: &str) -> Result<(), SyntaxError> {
+        if Self::check_bytes(raw.as_bytes()) {
+            return Ok(());
+        }
+        Self::validate_slow(raw)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn validate_slow(raw: &str) -> Result<(), SyntaxError> {
         let err = |msg: &str| SyntaxError::InvalidAtUri(format!("{raw:?}: {msg}"));
 
         if raw.is_empty() {
@@ -281,9 +334,6 @@ impl AtUri {
             return Err(err("too long"));
         }
 
-        // Everything after the first '#' is the fragment. Usually there is
-        // none, so this scans the whole URI, where `str::find`'s
-        // word-at-a-time search beats a byte scan.
         let uri = match raw.find('#') {
             Some(hash) => {
                 validate_fragment(&raw[hash + 1..])
@@ -301,18 +351,13 @@ impl AtUri {
             return Err(err("must start with \"at://\" or \"at:space/\""));
         }
 
-        // The authority, NSID and record-key validators below each reject
-        // '?'; no separate pass over the complete URI is needed.
         let rest = &uri[5..];
         if rest.is_empty() {
             return Err(err("empty authority"));
         }
 
-        // The separators are near the start of what is searched, where a
-        // plain byte scan beats `str::find`.
         let find = |s: &str, c| s.bytes().position(|b| b == c);
 
-        // Split authority from the path on the first '/'.
         let (authority, has_path) = match find(rest, b'/') {
             Some(idx) => (&rest[..idx], true),
             None => (rest, false),
@@ -322,22 +367,17 @@ impl AtUri {
             return Err(err("empty authority"));
         }
 
-        // The authority MUST be a valid AT identifier (DID or handle). Delegate
-        // to the canonical parser rather than a loose character class, so the
-        // AT-URI grammar can't drift from the identifier grammar.
         AtIdentifier::validate(authority).map_err(|e| err(&format!("invalid authority: {e}")))?;
 
-        // No path — authority only is valid.
         if !has_path {
             return Ok(());
         }
 
-        let after_auth = &rest[authority.len() + 1..]; // skip the '/'
+        let after_auth = &rest[authority.len() + 1..];
         if after_auth.is_empty() {
             return Err(err("trailing slash without collection"));
         }
 
-        // Split collection from rkey on the second '/'.
         let (collection, has_rkey) = match find(after_auth, b'/') {
             Some(idx) => (&after_auth[..idx], true),
             None => (after_auth, false),
@@ -347,25 +387,100 @@ impl AtUri {
             return Err(err("empty collection segment"));
         }
 
-        // The collection MUST be a valid NSID. Delegate to the canonical parser.
         Nsid::validate(collection).map_err(|e| err(&format!("invalid collection: {e}")))?;
 
         if !has_rkey {
             return Ok(());
         }
 
-        let rkey = &after_auth[collection.len() + 1..]; // skip the '/'
+        let rkey = &after_auth[collection.len() + 1..];
         if rkey.is_empty() {
             return Err(err("trailing slash without record key"));
         }
 
-        // The record key MUST satisfy the record-key grammar (which also
-        // rejects the reserved "." and ".." values and the over-broad
-        // URI-sub-delims charset). Delegate to the canonical parser.
         RecordKey::validate(rkey).map_err(|e| err(&format!("invalid record key: {e}")))?;
 
         Ok(())
     }
+}
+
+fn check_space_uri_body_bytes(rest: &[u8]) -> bool {
+    let mut parts = rest.split(|&b| b == b'/');
+    let (Some(space_did), Some(space_type), Some(skey)) =
+        (parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if !Did::check_bytes(space_did)
+        || Nsid::check_bytes(space_type).is_none()
+        || !RecordKey::check_bytes(skey)
+    {
+        return false;
+    }
+    match parts.next() {
+        None => true,
+        Some(author_did) => {
+            let (Some(collection), Some(rkey), None) = (parts.next(), parts.next(), parts.next())
+            else {
+                return false;
+            };
+            Did::check_bytes(author_did)
+                && Nsid::check_bytes(collection).is_some()
+                && RecordKey::check_bytes(rkey)
+        }
+    }
+}
+
+fn check_fragment_bytes(b: &[u8]) -> bool {
+    if b.first() != Some(&b'/') {
+        return false;
+    }
+    let mut has_pct = false;
+    for &c in b {
+        if (CHAR_LUT[c as usize] & CC_FRAG) == 0 {
+            return false;
+        }
+        has_pct |= c == b'%';
+    }
+    if !has_pct {
+        return true;
+    }
+    let mut stack = [0u8; 256];
+    let mut heap = Vec::new();
+    let use_stack = b.len() <= stack.len();
+    if !use_stack {
+        heap.reserve(b.len());
+    }
+    let mut out_len = 0usize;
+    let mut i = 0usize;
+    while i < b.len() {
+        let decoded_byte = if b[i] == b'%' {
+            let (Some(hi), Some(lo)) = (
+                b.get(i + 1).and_then(hex_value),
+                b.get(i + 2).and_then(hex_value),
+            ) else {
+                return false;
+            };
+            i += 3;
+            (hi << 4) | lo
+        } else {
+            let c = b[i];
+            i += 1;
+            c
+        };
+        if use_stack {
+            stack[out_len] = decoded_byte;
+            out_len += 1;
+        } else {
+            heap.push(decoded_byte);
+        }
+    }
+    let slice = if use_stack {
+        &stack[..out_len]
+    } else {
+        &heap[..]
+    };
+    std::str::from_utf8(slice).is_ok()
 }
 
 /// Validate the body after `"at:space/"` (and before any `#fragment`) of a
@@ -550,8 +665,26 @@ impl Serialize for AtUri {
 
 impl<'de> Deserialize<'de> for AtUri {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        AtUri::try_from(s.as_str()).map_err(serde::de::Error::custom)
+        struct AtUriVisitor;
+
+        impl serde::de::Visitor<'_> for AtUriVisitor {
+            type Value = AtUri;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an AT Protocol URI")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                AtUri::try_from(v).map_err(E::custom)
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                AtUri::validate(&v).map_err(E::custom)?;
+                Ok(AtUri(v))
+            }
+        }
+
+        deserializer.deserialize_str(AtUriVisitor)
     }
 }
 

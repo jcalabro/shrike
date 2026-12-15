@@ -2,10 +2,10 @@ use std::borrow::Borrow;
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Serialize, Serializer};
 
 use super::small_string::SmallString;
-use crate::syntax::SyntaxError;
+use crate::syntax::{CC_ALNUM, CC_ALPHA, CC_DOMAIN_INNER, CHAR_LUT, SyntaxError};
 
 /// A validated AT Protocol NSID (Namespaced Identifier, e.g. `"app.bsky.feed.post"`).
 ///
@@ -65,20 +65,72 @@ impl Borrow<str> for Nsid {
 }
 
 impl Nsid {
+    /// Single-pass byte validation returning `Some(last_dot)` on valid NSID.
+    #[inline]
+    pub(crate) fn check_bytes(b: &[u8]) -> Option<usize> {
+        if b.is_empty() || b.len() > 317 || (CHAR_LUT[b[0] as usize] & CC_ALPHA) == 0 {
+            return None;
+        }
+        let mut dot_count = 0usize;
+        let mut start = 0usize;
+        let mut last_dot = 0usize;
+        let mut i = 0usize;
+        while i < b.len() {
+            let c = b[i];
+            if c == b'.' {
+                let seg_len = i - start;
+                if seg_len == 0
+                    || seg_len > 63
+                    || (CHAR_LUT[b[start] as usize] & CC_ALNUM) == 0
+                    || (CHAR_LUT[b[i - 1] as usize] & CC_ALNUM) == 0
+                {
+                    return None;
+                }
+                dot_count += 1;
+                last_dot = i;
+                start = i + 1;
+            } else if (CHAR_LUT[c as usize] & CC_DOMAIN_INNER) == 0 {
+                return None;
+            }
+            i += 1;
+        }
+        if dot_count < 2 {
+            return None;
+        }
+        let name = &b[start..];
+        if name.is_empty()
+            || name.len() > 63
+            || (CHAR_LUT[name[0] as usize] & CC_ALPHA) == 0
+            || !name[1..]
+                .iter()
+                .all(|&c| (CHAR_LUT[c as usize] & CC_ALNUM) != 0)
+        {
+            return None;
+        }
+        Some(last_dot)
+    }
+
     /// Validate without allocating, returning the authority/name separator.
+    #[inline]
     pub(crate) fn validate(raw: &str) -> Result<usize, SyntaxError> {
+        if let Some(last_dot) = Self::check_bytes(raw.as_bytes()) {
+            return Ok(last_dot);
+        }
+        Err(Self::validate_slow(raw))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn validate_slow(raw: &str) -> SyntaxError {
         let err = |msg: &str| SyntaxError::InvalidNsid(format!("{raw:?}: {msg}"));
 
         if raw.is_empty() {
-            return Err(err("empty"));
+            return err("empty");
         }
         if raw.len() > 317 {
-            return Err(err("too long"));
+            return err("too long");
         }
 
-        // Single-pass validation: walk segments separated by '.'.
-        // All segments except the last are domain labels.
-        // The last segment is the name.
         let bytes = raw.as_bytes();
         let mut seg_count = 0usize;
         let mut start = 0usize;
@@ -88,18 +140,16 @@ impl Nsid {
         loop {
             let at_end = i == bytes.len();
             if at_end || bytes[i] == b'.' {
-                let seg = &raw[start..i];
+                let seg = &bytes[start..i];
                 seg_count += 1;
 
                 if !at_end {
-                    // This is a domain label (authority segment), not the name.
-                    validate_domain_label(seg, raw)?;
-
-                    // First segment (TLD in reversed NSID) must start with a letter.
-                    if seg_count == 1 && (seg.is_empty() || !is_alpha(seg.as_bytes()[0])) {
-                        return Err(err("first segment must start with a letter"));
+                    if let Err(e) = validate_domain_label_bytes(seg, raw) {
+                        return e;
                     }
-
+                    if seg_count == 1 && (seg.is_empty() || !seg[0].is_ascii_alphabetic()) {
+                        return err("first segment must start with a letter");
+                    }
                     last_dot = Some(i);
                 }
 
@@ -113,43 +163,36 @@ impl Nsid {
         }
 
         if seg_count < 3 {
-            return Err(err("must have at least 3 segments"));
+            return err("must have at least 3 segments");
         }
 
-        // Validate name segment (last): must start with letter, alphanumeric only.
         let name_start = last_dot.map(|d| d + 1).unwrap_or(0);
-        let name = &raw[name_start..];
+        let name = &bytes[name_start..];
         if name.is_empty() || name.len() > 63 {
-            return Err(err("name segment must be 1-63 characters"));
+            return err("name segment must be 1-63 characters");
         }
-        if !is_alpha(name.as_bytes()[0]) {
-            return Err(err("name segment must start with a letter"));
+        if !name[0].is_ascii_alphabetic() {
+            return err("name segment must start with a letter");
         }
-        for &b in &name.as_bytes()[1..] {
-            if !is_alphanumeric(b) {
-                return Err(err("name segment must be alphanumeric only"));
-            }
-        }
-
-        Ok(last_dot.unwrap_or(0))
+        err("name segment must be alphanumeric only")
     }
 }
 
 impl TryFrom<&str> for Nsid {
     type Error = SyntaxError;
 
+    #[inline]
     fn try_from(raw: &str) -> Result<Self, Self::Error> {
         let last_dot = Self::validate(raw)?;
         // Normalize only the authority, preserving the name's original case.
-        let mut normalized = SmallString::from(raw);
-        normalized.lowercase_prefix(last_dot);
-        Ok(Nsid(normalized))
+        Ok(Nsid(SmallString::from_prefix_lowercased(raw, last_dot)))
     }
 }
 
 impl FromStr for Nsid {
     type Err = SyntaxError;
 
+    #[inline]
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Nsid::try_from(s)
     }
@@ -161,57 +204,33 @@ impl Serialize for Nsid {
     }
 }
 
-impl<'de> Deserialize<'de> for Nsid {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        Nsid::try_from(s.as_str()).map_err(serde::de::Error::custom)
-    }
-}
+super::impl_str_deserialize!(Nsid, "an AT Protocol NSID");
 
-/// Validates a single domain label (authority segment, not the name segment).
-fn validate_domain_label(label: &str, raw: &str) -> Result<(), SyntaxError> {
+/// Validates a single domain label on the cold error path.
+fn validate_domain_label_bytes(lb: &[u8], raw: &str) -> Result<(), SyntaxError> {
     let err = |msg: &str| SyntaxError::InvalidNsid(format!("{raw:?}: {msg}"));
 
-    if label.is_empty() {
+    if lb.is_empty() {
         return Err(err("empty label"));
     }
-    if label.len() > 63 {
+    if lb.len() > 63 {
         return Err(err("label too long"));
     }
-
-    let lb = label.as_bytes();
-
-    if !is_alphanumeric(lb[0]) {
+    if !lb[0].is_ascii_alphanumeric() {
         return Err(err("label must start with alphanumeric"));
     }
-    if !is_alphanumeric(lb[lb.len() - 1]) {
+    if !lb[lb.len() - 1].is_ascii_alphanumeric() {
         return Err(err("label must end with alphanumeric"));
     }
-    // Interior characters (only exist when label has 3+ chars).
     if lb.len() >= 3 {
         for &b in &lb[1..lb.len() - 1] {
-            if !is_alphanumeric_or_hyphen(b) {
+            if !b.is_ascii_alphanumeric() && b != b'-' {
                 return Err(err("invalid character in label"));
             }
         }
     }
 
     Ok(())
-}
-
-#[inline]
-fn is_alpha(b: u8) -> bool {
-    b.is_ascii_alphabetic()
-}
-
-#[inline]
-fn is_alphanumeric(b: u8) -> bool {
-    b.is_ascii_alphanumeric()
-}
-
-#[inline]
-fn is_alphanumeric_or_hyphen(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'-'
 }
 
 #[cfg(test)]

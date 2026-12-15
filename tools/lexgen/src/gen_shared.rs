@@ -25,7 +25,7 @@ impl Bytes {
     }
 
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(9 + self.0.len());
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -45,10 +45,7 @@ impl Bytes {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        match decoder.decode()? {
-            crate::cbor::Value::Bytes(b) => Ok(Bytes(b.to_vec())),
-            _ => Err(crate::cbor::CborError::InvalidCbor("expected byte string for bytes field".into())),
-        }
+        Ok(Bytes(decoder.bytes()?.to_vec()))
     }
 }
 
@@ -85,7 +82,7 @@ pub struct CidLink {
 
 impl CidLink {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(41);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -106,12 +103,7 @@ impl CidLink {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        let val = decoder.decode()?;
-        if let crate::cbor::Value::Cid(c) = val {
-            Ok(CidLink { link: c.to_string() })
-        } else {
-            Err(crate::cbor::CborError::InvalidCbor("expected CID for CidLink".into()))
-        }
+        Ok(CidLink { link: decoder.cid()?.to_multibase_string() })
     }
 }
 
@@ -132,7 +124,7 @@ pub struct Blob {
 
 impl Blob {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -166,38 +158,61 @@ impl Blob {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        let val = decoder.decode()?;
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => return Err(crate::cbor::CborError::InvalidCbor("expected map for Blob".into())),
-        };
         let mut blob = Blob::default();
-        for (key, value) in entries {
-            match key {
-                "$type" => {
-                    if let crate::cbor::Value::Text(s) = value {
-                        blob.r#type = s.to_string();
-                    }
-                }
-                "ref" if !matches!(value, crate::cbor::Value::Null) => {
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    blob.r#ref = Some(CidLink::decode_cbor(&mut dec)?);
-                }
-                "mimeType" => {
-                    if let crate::cbor::Value::Text(s) = value {
-                        blob.mime_type = s.to_string();
-                    }
-                }
-                "size" => {
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => blob.size = n as i64,
-                        crate::cbor::Value::Signed(n) => blob.size = n,
-                        _ => {}
-                    }
-                }
-                _ => {}
+        let mut entries = decoder.map_entries()?;
+        entries.try_field(b"\x63ref", |decoder| {
+            if !decoder.consume_null_checked()? {
+                blob.r#ref = Some(CidLink::decode_cbor(decoder)?);
             }
+            Ok(())
+        })?;
+        entries.try_field(b"\x64size", |decoder| {
+            if decoder.raw_input().get(decoder.position()).is_some_and(|b| (b >> 5) <= 1) {
+                blob.size = decoder.i64()?;
+            } else {
+                decoder.skip_value()?;
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x65$type", |decoder| {
+            if decoder.raw_input().get(decoder.position()).is_some_and(|b| (b >> 5) == 3) {
+                blob.r#type = decoder.text()?.to_owned();
+            } else {
+                decoder.skip_value()?;
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x68mimeType", |decoder| {
+            if decoder.raw_input().get(decoder.position()).is_some_and(|b| (b >> 5) == 3) {
+                blob.mime_type = decoder.text()?.to_owned();
+            } else {
+                decoder.skip_value()?;
+            }
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_with(|key, decoder| {
+            match key {
+                "ref" => {
+                    if !decoder.consume_null_checked()? {
+                        blob.r#ref = Some(CidLink::decode_cbor(decoder)?);
+                    }
+                }
+                "size" if decoder.raw_input().get(decoder.position()).is_some_and(|b| (b >> 5) <= 1) => {
+                    blob.size = decoder.i64()?;
+                }
+                "$type" if decoder.raw_input().get(decoder.position()).is_some_and(|b| (b >> 5) == 3) => {
+                    blob.r#type = decoder.text()?.to_owned();
+                }
+                "mimeType" if decoder.raw_input().get(decoder.position()).is_some_and(|b| (b >> 5) == 3) => {
+                    blob.mime_type = decoder.text()?.to_owned();
+                }
+                _ => {
+                    decoder.skip_value()?;
+                }
+            }
+            Ok(())
+        }) {
+            result?;
         }
         Ok(blob)
     }

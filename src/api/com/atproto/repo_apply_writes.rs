@@ -19,7 +19,7 @@ pub struct RepoApplyWritesCreate {
 
 impl RepoApplyWritesCreate {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(93);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -83,34 +83,42 @@ impl RepoApplyWritesCreate {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x72\x6b\x65\x79", |decoder| {
+            field_rkey = Some(
+                crate::syntax::RecordKey::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x63\x6f\x6c\x6c\x65\x63\x74\x69\x6f\x6e", |decoder| {
+            field_collection = Some(
+                crate::syntax::Nsid::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rkey" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rkey = Some(
-                            crate::syntax::RecordKey::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rkey" => {
+                    field_rkey = Some(
+                        crate::syntax::RecordKey::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "collection" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_collection = Some(
-                            crate::syntax::Nsid::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"collection" => {
+                    field_collection = Some(
+                        crate::syntax::Nsid::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -229,59 +237,37 @@ impl<'a> RepoApplyWritesCreateCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x64\x72\x6b\x65\x79", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_rkey = Some(
-                    crate::syntax::RecordKey::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_rkey = Some(
+                crate::syntax::RecordKey::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         entries.try_field(b"\x6a\x63\x6f\x6c\x6c\x65\x63\x74\x69\x6f\x6e", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_collection = Some(
-                    crate::syntax::Nsid::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_collection = Some(
+                crate::syntax::Nsid::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"rkey" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rkey = Some(
-                            crate::syntax::RecordKey::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_rkey = Some(
+                        crate::syntax::RecordKey::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 b"collection" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_collection = Some(
-                            crate::syntax::Nsid::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_collection = Some(
+                        crate::syntax::Nsid::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -320,7 +306,7 @@ pub struct RepoApplyWritesCreateResult {
 
 impl RepoApplyWritesCreateResult {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(118);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -392,39 +378,46 @@ impl RepoApplyWritesCreateResult {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x63\x69\x64", |decoder| {
+            field_cid = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x63\x75\x72\x69", |decoder| {
+            field_uri = Some(
+                crate::syntax::AtUri::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x70\x76\x61\x6c\x69\x64\x61\x74\x69\x6f\x6e\x53\x74\x61\x74\x75\x73",
+            |decoder| {
+                field_validation_status = Some(decoder.text()?.to_owned());
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "cid" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_cid = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"cid" => {
+                    field_cid = Some(decoder.text()?.to_owned());
                 }
-                "uri" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_uri = Some(
-                            crate::syntax::AtUri::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"uri" => {
+                    field_uri = Some(
+                        crate::syntax::AtUri::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "validationStatus" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_validation_status = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"validationStatus" => {
+                    field_validation_status = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -588,11 +581,9 @@ impl<'a> RepoApplyWritesCreateResultCborView<'a> {
                     field_validation_status = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -631,7 +622,7 @@ pub struct RepoApplyWritesDelete {
 
 impl RepoApplyWritesDelete {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(100);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -686,34 +677,42 @@ impl RepoApplyWritesDelete {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x72\x6b\x65\x79", |decoder| {
+            field_rkey = Some(
+                crate::syntax::RecordKey::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x63\x6f\x6c\x6c\x65\x63\x74\x69\x6f\x6e", |decoder| {
+            field_collection = Some(
+                crate::syntax::Nsid::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rkey" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rkey = Some(
-                            crate::syntax::RecordKey::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rkey" => {
+                    field_rkey = Some(
+                        crate::syntax::RecordKey::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "collection" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_collection = Some(
-                            crate::syntax::Nsid::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"collection" => {
+                    field_collection = Some(
+                        crate::syntax::Nsid::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -832,59 +831,37 @@ impl<'a> RepoApplyWritesDeleteCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x64\x72\x6b\x65\x79", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_rkey = Some(
-                    crate::syntax::RecordKey::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_rkey = Some(
+                crate::syntax::RecordKey::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         entries.try_field(b"\x6a\x63\x6f\x6c\x6c\x65\x63\x74\x69\x6f\x6e", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_collection = Some(
-                    crate::syntax::Nsid::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_collection = Some(
+                crate::syntax::Nsid::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"rkey" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rkey = Some(
-                            crate::syntax::RecordKey::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_rkey = Some(
+                        crate::syntax::RecordKey::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 b"collection" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_collection = Some(
-                            crate::syntax::Nsid::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_collection = Some(
+                        crate::syntax::Nsid::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -920,7 +897,7 @@ pub struct RepoApplyWritesDeleteResult {
 
 impl RepoApplyWritesDeleteResult {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(16);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -959,12 +936,16 @@ impl RepoApplyWritesDeleteResult {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1045,11 +1026,9 @@ impl<'a> RepoApplyWritesDeleteResultCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -1176,7 +1155,7 @@ impl<'de> serde::Deserialize<'de> for RepoApplyWritesInputWritesUnion {
 
 impl RepoApplyWritesInputWritesUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1199,53 +1178,33 @@ impl RepoApplyWritesInputWritesUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "com.atproto.repo.applyWrites#create" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = RepoApplyWritesCreate::decode_cbor(&mut dec)?;
+                let inner = RepoApplyWritesCreate::decode_cbor(probe.into_decoder())?;
                 Ok(RepoApplyWritesInputWritesUnion::RepoApplyWritesCreate(
                     Box::new(inner),
                 ))
             }
             "com.atproto.repo.applyWrites#update" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = RepoApplyWritesUpdate::decode_cbor(&mut dec)?;
+                let inner = RepoApplyWritesUpdate::decode_cbor(probe.into_decoder())?;
                 Ok(RepoApplyWritesInputWritesUnion::RepoApplyWritesUpdate(
                     Box::new(inner),
                 ))
             }
             "com.atproto.repo.applyWrites#delete" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = RepoApplyWritesDelete::decode_cbor(&mut dec)?;
+                let inner = RepoApplyWritesDelete::decode_cbor(probe.into_decoder())?;
                 Ok(RepoApplyWritesInputWritesUnion::RepoApplyWritesDelete(
                     Box::new(inner),
                 ))
             }
-            other => Err(crate::cbor::CborError::InvalidCbor(format!(
-                "unknown type {:?} in closed union RepoApplyWritesInputWritesUnion",
-                other
-            ))),
+            _ => {
+                let (other, _) = probe.finish_raw()?;
+                Err(crate::cbor::CborError::InvalidCbor(format!(
+                    "unknown type {:?} in closed union RepoApplyWritesInputWritesUnion",
+                    other
+                )))
+            }
         }
     }
 }
@@ -1349,7 +1308,7 @@ impl<'de> serde::Deserialize<'de> for RepoApplyWritesOutputResultsUnion {
 
 impl RepoApplyWritesOutputResultsUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1378,47 +1337,27 @@ impl RepoApplyWritesOutputResultsUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "com.atproto.repo.applyWrites#createResult" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = RepoApplyWritesCreateResult::decode_cbor(&mut dec)?;
+                let inner = RepoApplyWritesCreateResult::decode_cbor(probe.into_decoder())?;
                 Ok(RepoApplyWritesOutputResultsUnion::RepoApplyWritesCreateResult(Box::new(inner)))
             }
             "com.atproto.repo.applyWrites#updateResult" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = RepoApplyWritesUpdateResult::decode_cbor(&mut dec)?;
+                let inner = RepoApplyWritesUpdateResult::decode_cbor(probe.into_decoder())?;
                 Ok(RepoApplyWritesOutputResultsUnion::RepoApplyWritesUpdateResult(Box::new(inner)))
             }
             "com.atproto.repo.applyWrites#deleteResult" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = RepoApplyWritesDeleteResult::decode_cbor(&mut dec)?;
+                let inner = RepoApplyWritesDeleteResult::decode_cbor(probe.into_decoder())?;
                 Ok(RepoApplyWritesOutputResultsUnion::RepoApplyWritesDeleteResult(Box::new(inner)))
             }
-            other => Err(crate::cbor::CborError::InvalidCbor(format!(
-                "unknown type {:?} in closed union RepoApplyWritesOutputResultsUnion",
-                other
-            ))),
+            _ => {
+                let (other, _) = probe.finish_raw()?;
+                Err(crate::cbor::CborError::InvalidCbor(format!(
+                    "unknown type {:?} in closed union RepoApplyWritesOutputResultsUnion",
+                    other
+                )))
+            }
         }
     }
 }
@@ -1450,7 +1389,7 @@ pub struct RepoApplyWritesUpdate {
 
 impl RepoApplyWritesUpdate {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(100);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1505,34 +1444,42 @@ impl RepoApplyWritesUpdate {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x72\x6b\x65\x79", |decoder| {
+            field_rkey = Some(
+                crate::syntax::RecordKey::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x63\x6f\x6c\x6c\x65\x63\x74\x69\x6f\x6e", |decoder| {
+            field_collection = Some(
+                crate::syntax::Nsid::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "rkey" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rkey = Some(
-                            crate::syntax::RecordKey::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rkey" => {
+                    field_rkey = Some(
+                        crate::syntax::RecordKey::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "collection" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_collection = Some(
-                            crate::syntax::Nsid::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"collection" => {
+                    field_collection = Some(
+                        crate::syntax::Nsid::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1655,59 +1602,37 @@ impl<'a> RepoApplyWritesUpdateCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x64\x72\x6b\x65\x79", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_rkey = Some(
-                    crate::syntax::RecordKey::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_rkey = Some(
+                crate::syntax::RecordKey::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         entries.try_field(b"\x6a\x63\x6f\x6c\x6c\x65\x63\x74\x69\x6f\x6e", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_collection = Some(
-                    crate::syntax::Nsid::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_collection = Some(
+                crate::syntax::Nsid::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"rkey" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rkey = Some(
-                            crate::syntax::RecordKey::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_rkey = Some(
+                        crate::syntax::RecordKey::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 b"collection" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_collection = Some(
-                            crate::syntax::Nsid::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_collection = Some(
+                        crate::syntax::Nsid::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -1748,7 +1673,7 @@ pub struct RepoApplyWritesUpdateResult {
 
 impl RepoApplyWritesUpdateResult {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(118);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1820,39 +1745,46 @@ impl RepoApplyWritesUpdateResult {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x63\x69\x64", |decoder| {
+            field_cid = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x63\x75\x72\x69", |decoder| {
+            field_uri = Some(
+                crate::syntax::AtUri::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x70\x76\x61\x6c\x69\x64\x61\x74\x69\x6f\x6e\x53\x74\x61\x74\x75\x73",
+            |decoder| {
+                field_validation_status = Some(decoder.text()?.to_owned());
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "cid" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_cid = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"cid" => {
+                    field_cid = Some(decoder.text()?.to_owned());
                 }
-                "uri" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_uri = Some(
-                            crate::syntax::AtUri::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"uri" => {
+                    field_uri = Some(
+                        crate::syntax::AtUri::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "validationStatus" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_validation_status = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"validationStatus" => {
+                    field_validation_status = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -2016,11 +1948,9 @@ impl<'a> RepoApplyWritesUpdateResultCborView<'a> {
                     field_validation_status = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

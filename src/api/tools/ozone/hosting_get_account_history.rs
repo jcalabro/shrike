@@ -18,7 +18,7 @@ pub struct HostingGetAccountHistoryAccountCreated {
 
 impl HostingGetAccountHistoryAccountCreated {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(48);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -91,31 +91,36 @@ impl HostingGetAccountHistoryAccountCreated {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x65\x65\x6d\x61\x69\x6c", |decoder| {
+            field_email = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x68\x61\x6e\x64\x6c\x65", |decoder| {
+            field_handle = Some(
+                crate::syntax::Handle::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "email" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_email = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"email" => {
+                    field_email = Some(decoder.text()?.to_owned());
                 }
-                "handle" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_handle = Some(
-                            crate::syntax::Handle::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"handle" => {
+                    field_handle = Some(
+                        crate::syntax::Handle::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -229,15 +234,10 @@ impl<'a> HostingGetAccountHistoryAccountCreatedCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x66\x68\x61\x6e\x64\x6c\x65", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_handle = Some(
-                    crate::syntax::Handle::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_handle = Some(
+                crate::syntax::Handle::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
@@ -246,22 +246,15 @@ impl<'a> HostingGetAccountHistoryAccountCreatedCborView<'a> {
                     field_email = Some(decoder.text()?);
                 }
                 b"handle" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_handle = Some(
-                            crate::syntax::Handle::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_handle = Some(
+                        crate::syntax::Handle::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -294,7 +287,7 @@ pub struct HostingGetAccountHistoryEmailConfirmed {
 
 impl HostingGetAccountHistoryEmailConfirmed {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(50);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -341,20 +334,23 @@ impl HostingGetAccountHistoryEmailConfirmed {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x65\x65\x6d\x61\x69\x6c", |decoder| {
+            field_email = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "email" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_email = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"email" => {
+                    field_email = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -461,11 +457,9 @@ impl<'a> HostingGetAccountHistoryEmailConfirmedCborView<'a> {
                     field_email = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -499,7 +493,7 @@ pub struct HostingGetAccountHistoryEmailUpdated {
 
 impl HostingGetAccountHistoryEmailUpdated {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(50);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -546,20 +540,23 @@ impl HostingGetAccountHistoryEmailUpdated {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x65\x65\x6d\x61\x69\x6c", |decoder| {
+            field_email = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "email" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_email = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"email" => {
+                    field_email = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -664,11 +661,9 @@ impl<'a> HostingGetAccountHistoryEmailUpdatedCborView<'a> {
                     field_email = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -854,7 +849,7 @@ impl<'de> serde::Deserialize<'de> for HostingGetAccountHistoryEventDetailsUnion 
 
 impl HostingGetAccountHistoryEventDetailsUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -899,36 +894,16 @@ impl HostingGetAccountHistoryEventDetailsUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "tools.ozone.hosting.getAccountHistory#accountCreated" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = HostingGetAccountHistoryAccountCreated::decode_cbor(&mut dec)?;
+                let inner =
+                    HostingGetAccountHistoryAccountCreated::decode_cbor(probe.into_decoder())?;
                 Ok(HostingGetAccountHistoryEventDetailsUnion::HostingGetAccountHistoryAccountCreated(Box::new(inner)))
             }
             "tools.ozone.hosting.getAccountHistory#emailUpdated" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = HostingGetAccountHistoryEmailUpdated::decode_cbor(&mut dec)?;
+                let inner =
+                    HostingGetAccountHistoryEmailUpdated::decode_cbor(probe.into_decoder())?;
                 Ok(
                     HostingGetAccountHistoryEventDetailsUnion::HostingGetAccountHistoryEmailUpdated(
                         Box::new(inner),
@@ -936,34 +911,37 @@ impl HostingGetAccountHistoryEventDetailsUnion {
                 )
             }
             "tools.ozone.hosting.getAccountHistory#emailConfirmed" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = HostingGetAccountHistoryEmailConfirmed::decode_cbor(&mut dec)?;
+                let inner =
+                    HostingGetAccountHistoryEmailConfirmed::decode_cbor(probe.into_decoder())?;
                 Ok(HostingGetAccountHistoryEventDetailsUnion::HostingGetAccountHistoryEmailConfirmed(Box::new(inner)))
             }
             "tools.ozone.hosting.getAccountHistory#passwordUpdated" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = HostingGetAccountHistoryPasswordUpdated::decode_cbor(&mut dec)?;
+                let inner =
+                    HostingGetAccountHistoryPasswordUpdated::decode_cbor(probe.into_decoder())?;
                 Ok(HostingGetAccountHistoryEventDetailsUnion::HostingGetAccountHistoryPasswordUpdated(Box::new(inner)))
             }
             "tools.ozone.hosting.getAccountHistory#handleUpdated" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = HostingGetAccountHistoryHandleUpdated::decode_cbor(&mut dec)?;
+                let inner =
+                    HostingGetAccountHistoryHandleUpdated::decode_cbor(probe.into_decoder())?;
                 Ok(HostingGetAccountHistoryEventDetailsUnion::HostingGetAccountHistoryHandleUpdated(Box::new(inner)))
             }
-            _ => Ok(HostingGetAccountHistoryEventDetailsUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(HostingGetAccountHistoryEventDetailsUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl HostingGetAccountHistoryEvent {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(162);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1026,39 +1004,47 @@ impl HostingGetAccountHistoryEvent {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x67\x64\x65\x74\x61\x69\x6c\x73", |decoder| {
+            field_details = Some(HostingGetAccountHistoryEventDetailsUnion::decode_cbor(
+                decoder,
+            )?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x63\x72\x65\x61\x74\x65\x64\x41\x74", |decoder| {
+            field_created_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x63\x72\x65\x61\x74\x65\x64\x42\x79", |decoder| {
+            field_created_by = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "details" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
+                b"details" => {
                     field_details = Some(HostingGetAccountHistoryEventDetailsUnion::decode_cbor(
-                        &mut dec,
+                        decoder,
                     )?);
                 }
-                "createdAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_created_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"createdAt" => {
+                    field_created_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "createdBy" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_created_by = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"createdBy" => {
+                    field_created_by = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1191,11 +1177,8 @@ impl<'a> HostingGetAccountHistoryEventCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x67\x64\x65\x74\x61\x69\x6c\x73", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
             field_details = Some(HostingGetAccountHistoryEventDetailsUnion::decode_cbor(
-                &mut dec,
+                decoder,
             )?);
             Ok(())
         })?;
@@ -1213,11 +1196,8 @@ impl<'a> HostingGetAccountHistoryEventCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"details" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
                     field_details = Some(HostingGetAccountHistoryEventDetailsUnion::decode_cbor(
-                        &mut dec,
+                        decoder,
                     )?);
                 }
                 b"createdAt" => {
@@ -1230,11 +1210,9 @@ impl<'a> HostingGetAccountHistoryEventCborView<'a> {
                     field_created_by = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -1274,7 +1252,7 @@ pub struct HostingGetAccountHistoryHandleUpdated {
 
 impl HostingGetAccountHistoryHandleUpdated {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(57);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1321,23 +1299,29 @@ impl HostingGetAccountHistoryHandleUpdated {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x66\x68\x61\x6e\x64\x6c\x65", |decoder| {
+            field_handle = Some(
+                crate::syntax::Handle::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "handle" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_handle = Some(
-                            crate::syntax::Handle::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"handle" => {
+                    field_handle = Some(
+                        crate::syntax::Handle::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1438,36 +1422,24 @@ impl<'a> HostingGetAccountHistoryHandleUpdatedCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x66\x68\x61\x6e\x64\x6c\x65", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_handle = Some(
-                    crate::syntax::Handle::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_handle = Some(
+                crate::syntax::Handle::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"handle" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_handle = Some(
-                            crate::syntax::Handle::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_handle = Some(
+                        crate::syntax::Handle::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -1534,7 +1506,7 @@ pub struct HostingGetAccountHistoryPasswordUpdated {
 
 impl HostingGetAccountHistoryPasswordUpdated {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(16);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1573,12 +1545,16 @@ impl HostingGetAccountHistoryPasswordUpdated {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1661,11 +1637,9 @@ impl<'a> HostingGetAccountHistoryPasswordUpdatedCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 use crate::car::{BlockRef, CarError, SliceReader, Writer};
 use crate::cbor::cid::{CidMap, FastHashState};
-use crate::cbor::{Cid, Codec, Value};
+use crate::cbor::{Cid, Codec};
 use crate::crypto::VerifyingKey;
 use crate::mst::{BlockSource, DetachedTree, MstError};
 use crate::repo::RepoError;
@@ -326,12 +326,12 @@ fn drisl_block<'a>(blocks: &CidMap<&'a [u8]>, cid: &Cid) -> Result<&'a [u8], Pro
         .ok_or(ProofError::MissingBlock(*cid))
 }
 
-/// Look up a record block: present, DRISL, and a map.
+/// Look up a record block: present, DRISL, and a canonical DRISL map.
 fn record_block<'a>(blocks: &CidMap<&'a [u8]>, cid: &Cid) -> Result<&'a [u8], ProofError> {
     let data = drisl_block(blocks, cid)?;
-    match crate::cbor::decode(data) {
-        Ok(Value::Map(_)) => Ok(data),
-        _ => Err(ProofError::NotRecord(*cid)),
+    match crate::cbor::decode::validate_drisl_map(data) {
+        Ok(()) => Ok(data),
+        Err(_) => Err(ProofError::NotRecord(*cid)),
     }
 }
 

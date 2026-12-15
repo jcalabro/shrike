@@ -16,7 +16,7 @@ pub struct RepoDefsCommitMeta {
 
 impl RepoDefsCommitMeta {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(66);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -30,8 +30,8 @@ impl RepoDefsCommitMeta {
             crate::cbor::Encoder::new(&mut *buf).encode_text(&self.cid)?;
             crate::cbor::Encoder::new(&mut *buf).encode_text("rev")?;
             {
-                let __s = self.rev.to_string();
-                crate::cbor::Encoder::new(&mut *buf).encode_text(&__s)?;
+                buf.push(0x6d);
+                buf.extend_from_slice(&self.rev.to_ascii());
             }
         } else {
             // Slow path: merge known fields with extra_cbor, sort, encode.
@@ -44,8 +44,8 @@ impl RepoDefsCommitMeta {
             {
                 let mut vbuf = Vec::new();
                 {
-                    let __s = self.rev.to_string();
-                    crate::cbor::Encoder::new(&mut vbuf).encode_text(&__s)?;
+                    vbuf.push(0x6d);
+                    vbuf.extend_from_slice(&self.rev.to_ascii());
                 }
                 pairs.push(("rev", vbuf));
             }
@@ -77,31 +77,36 @@ impl RepoDefsCommitMeta {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x63\x69\x64", |decoder| {
+            field_cid = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x63\x72\x65\x76", |decoder| {
+            field_rev = Some(
+                crate::syntax::Tid::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "cid" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_cid = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"cid" => {
+                    field_cid = Some(decoder.text()?.to_owned());
                 }
-                "rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(
-                            crate::syntax::Tid::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"rev" => {
+                    field_rev = Some(
+                        crate::syntax::Tid::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -221,15 +226,10 @@ impl<'a> RepoDefsCommitMetaCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x63\x72\x65\x76", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_rev = Some(
-                    crate::syntax::Tid::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_rev = Some(
+                crate::syntax::Tid::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
@@ -238,22 +238,15 @@ impl<'a> RepoDefsCommitMetaCborView<'a> {
                     field_cid = Some(decoder.text()?);
                 }
                 b"rev" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_rev = Some(
-                            crate::syntax::Tid::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_rev = Some(
+                        crate::syntax::Tid::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

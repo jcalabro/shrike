@@ -682,7 +682,7 @@ impl<'de> serde::Deserialize<'de> for ConvoGetLogOutputLogsUnion {
 
 impl ConvoGetLogOutputLogsUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -760,234 +760,226 @@ impl ConvoGetLogOutputLogsUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "chat.bsky.convo.defs#logBeginConvo" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::chat::bsky::ConvoDefsLogBeginConvo::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogBeginConvo::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogBeginConvo(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logAcceptConvo" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::chat::bsky::ConvoDefsLogAcceptConvo::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogAcceptConvo::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogAcceptConvo(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logLeaveConvo" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::chat::bsky::ConvoDefsLogLeaveConvo::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogLeaveConvo::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogLeaveConvo(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logMuteConvo" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::chat::bsky::ConvoDefsLogMuteConvo::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogMuteConvo::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogMuteConvo(Box::new(
                     inner,
                 )))
             }
             "chat.bsky.convo.defs#logUnmuteConvo" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::chat::bsky::ConvoDefsLogUnmuteConvo::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogUnmuteConvo::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogUnmuteConvo(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logCreateMessage" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::chat::bsky::ConvoDefsLogCreateMessage::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogCreateMessage::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogCreateMessage(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logDeleteMessage" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::chat::bsky::ConvoDefsLogDeleteMessage::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogDeleteMessage::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogDeleteMessage(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logReadMessage" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::chat::bsky::ConvoDefsLogReadMessage::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogReadMessage::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogReadMessage(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logAddReaction" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::chat::bsky::ConvoDefsLogAddReaction::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogAddReaction::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogAddReaction(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logRemoveReaction" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::chat::bsky::ConvoDefsLogRemoveReaction::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogRemoveReaction::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogRemoveReaction(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logReadConvo" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::chat::bsky::ConvoDefsLogReadConvo::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogReadConvo::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogReadConvo(Box::new(
                     inner,
                 )))
             }
             "chat.bsky.convo.defs#logAddMember" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::chat::bsky::ConvoDefsLogAddMember::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogAddMember::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogAddMember(Box::new(
                     inner,
                 )))
             }
             "chat.bsky.convo.defs#logRemoveMember" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::chat::bsky::ConvoDefsLogRemoveMember::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogRemoveMember::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogRemoveMember(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logMemberJoin" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::chat::bsky::ConvoDefsLogMemberJoin::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogMemberJoin::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogMemberJoin(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logMemberLeave" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::chat::bsky::ConvoDefsLogMemberLeave::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogMemberLeave::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogMemberLeave(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logLockConvo" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::chat::bsky::ConvoDefsLogLockConvo::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogLockConvo::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogLockConvo(Box::new(
                     inner,
                 )))
             }
             "chat.bsky.convo.defs#logUnlockConvo" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::chat::bsky::ConvoDefsLogUnlockConvo::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogUnlockConvo::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogUnlockConvo(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logLockConvoPermanently" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner = crate::api::chat::bsky::ConvoDefsLogLockConvoPermanently::decode_cbor(
-                    &mut dec,
+                    probe.into_decoder(),
                 )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogLockConvoPermanently(Box::new(inner)))
             }
             "chat.bsky.convo.defs#logEditGroup" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::chat::bsky::ConvoDefsLogEditGroup::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogEditGroup::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogEditGroup(Box::new(
                     inner,
                 )))
             }
             "chat.bsky.convo.defs#logCreateJoinLink" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::chat::bsky::ConvoDefsLogCreateJoinLink::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogCreateJoinLink::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogCreateJoinLink(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logEditJoinLink" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::chat::bsky::ConvoDefsLogEditJoinLink::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogEditJoinLink::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogEditJoinLink(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logEnableJoinLink" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::chat::bsky::ConvoDefsLogEnableJoinLink::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogEnableJoinLink::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogEnableJoinLink(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logDisableJoinLink" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::chat::bsky::ConvoDefsLogDisableJoinLink::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogDisableJoinLink::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogDisableJoinLink(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logIncomingJoinRequest" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::chat::bsky::ConvoDefsLogIncomingJoinRequest::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogIncomingJoinRequest::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogIncomingJoinRequest(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logApproveJoinRequest" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::chat::bsky::ConvoDefsLogApproveJoinRequest::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogApproveJoinRequest::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogApproveJoinRequest(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logRejectJoinRequest" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::chat::bsky::ConvoDefsLogRejectJoinRequest::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogRejectJoinRequest::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogRejectJoinRequest(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logOutgoingJoinRequest" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::chat::bsky::ConvoDefsLogOutgoingJoinRequest::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogOutgoingJoinRequest::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogOutgoingJoinRequest(
                     Box::new(inner),
                 ))
             }
             "chat.bsky.convo.defs#logWithdrawIncomingJoinRequest" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner =
                     crate::api::chat::bsky::ConvoDefsLogWithdrawIncomingJoinRequest::decode_cbor(
-                        &mut dec,
+                        probe.into_decoder(),
                     )?;
                 Ok(
                     ConvoGetLogOutputLogsUnion::ConvoDefsLogWithdrawIncomingJoinRequest(Box::new(
@@ -996,10 +988,9 @@ impl ConvoGetLogOutputLogsUnion {
                 )
             }
             "chat.bsky.convo.defs#logWithdrawOutgoingJoinRequest" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner =
                     crate::api::chat::bsky::ConvoDefsLogWithdrawOutgoingJoinRequest::decode_cbor(
-                        &mut dec,
+                        probe.into_decoder(),
                     )?;
                 Ok(
                     ConvoGetLogOutputLogsUnion::ConvoDefsLogWithdrawOutgoingJoinRequest(Box::new(
@@ -1008,20 +999,23 @@ impl ConvoGetLogOutputLogsUnion {
                 )
             }
             "chat.bsky.convo.defs#logReadJoinRequests" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::chat::bsky::ConvoDefsLogReadJoinRequests::decode_cbor(&mut dec)?;
+                let inner = crate::api::chat::bsky::ConvoDefsLogReadJoinRequests::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ConvoGetLogOutputLogsUnion::ConvoDefsLogReadJoinRequests(
                     Box::new(inner),
                 ))
             }
-            _ => Ok(ConvoGetLogOutputLogsUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ConvoGetLogOutputLogsUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }

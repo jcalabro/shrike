@@ -16,7 +16,7 @@ pub struct NotificationDefsActivitySubscription {
 
 impl NotificationDefsActivitySubscription {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(33);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -71,28 +71,30 @@ impl NotificationDefsActivitySubscription {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x70\x6f\x73\x74", |decoder| {
+            field_post = Some(decoder.bool()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x72\x65\x70\x6c\x79", |decoder| {
+            field_reply = Some(decoder.bool()?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "post" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_post = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                b"post" => {
+                    field_post = Some(decoder.bool()?);
                 }
-                "reply" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_reply = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                b"reply" => {
+                    field_reply = Some(decoder.bool()?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -205,47 +207,25 @@ impl<'a> NotificationDefsActivitySubscriptionCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x64\x70\x6f\x73\x74", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Bool(b) = value {
-                field_post = Some(b);
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-            }
+            field_post = Some(decoder.bool()?);
             Ok(())
         })?;
         entries.try_field(b"\x65\x72\x65\x70\x6c\x79", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Bool(b) = value {
-                field_reply = Some(b);
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-            }
+            field_reply = Some(decoder.bool()?);
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"post" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_post = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_post = Some(decoder.bool()?);
                 }
                 b"reply" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_reply = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_reply = Some(decoder.bool()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -283,7 +263,7 @@ pub struct NotificationDefsChatPreference {
 
 impl NotificationDefsChatPreference {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(60);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -338,28 +318,30 @@ impl NotificationDefsChatPreference {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x70\x75\x73\x68", |decoder| {
+            field_push = Some(decoder.bool()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x69\x6e\x63\x6c\x75\x64\x65", |decoder| {
+            field_include = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "push" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_push = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                b"push" => {
+                    field_push = Some(decoder.bool()?);
                 }
-                "include" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_include = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"include" => {
+                    field_include = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -472,12 +454,7 @@ impl<'a> NotificationDefsChatPreferenceCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x64\x70\x75\x73\x68", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Bool(b) = value {
-                field_push = Some(b);
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-            }
+            field_push = Some(decoder.bool()?);
             Ok(())
         })?;
         entries.try_field(b"\x67\x69\x6e\x63\x6c\x75\x64\x65", |decoder| {
@@ -487,22 +464,15 @@ impl<'a> NotificationDefsChatPreferenceCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"push" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_push = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_push = Some(decoder.bool()?);
                 }
                 b"include" => {
                     field_include = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -541,7 +511,7 @@ pub struct NotificationDefsFilterablePreference {
 
 impl NotificationDefsFilterablePreference {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(68);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -604,36 +574,37 @@ impl NotificationDefsFilterablePreference {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x6c\x69\x73\x74", |decoder| {
+            field_list = Some(decoder.bool()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x64\x70\x75\x73\x68", |decoder| {
+            field_push = Some(decoder.bool()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x69\x6e\x63\x6c\x75\x64\x65", |decoder| {
+            field_include = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "list" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_list = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                b"list" => {
+                    field_list = Some(decoder.bool()?);
                 }
-                "push" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_push = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                b"push" => {
+                    field_push = Some(decoder.bool()?);
                 }
-                "include" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_include = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"include" => {
+                    field_include = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -763,21 +734,11 @@ impl<'a> NotificationDefsFilterablePreferenceCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x64\x6c\x69\x73\x74", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Bool(b) = value {
-                field_list = Some(b);
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-            }
+            field_list = Some(decoder.bool()?);
             Ok(())
         })?;
         entries.try_field(b"\x64\x70\x75\x73\x68", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Bool(b) = value {
-                field_push = Some(b);
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-            }
+            field_push = Some(decoder.bool()?);
             Ok(())
         })?;
         entries.try_field(b"\x67\x69\x6e\x63\x6c\x75\x64\x65", |decoder| {
@@ -787,30 +748,18 @@ impl<'a> NotificationDefsFilterablePreferenceCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"list" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_list = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_list = Some(decoder.bool()?);
                 }
                 b"push" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_push = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_push = Some(decoder.bool()?);
                 }
                 b"include" => {
                     field_include = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -851,7 +800,7 @@ pub struct NotificationDefsPreference {
 
 impl NotificationDefsPreference {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(32);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -906,28 +855,30 @@ impl NotificationDefsPreference {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x6c\x69\x73\x74", |decoder| {
+            field_list = Some(decoder.bool()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x64\x70\x75\x73\x68", |decoder| {
+            field_push = Some(decoder.bool()?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "list" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_list = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                b"list" => {
+                    field_list = Some(decoder.bool()?);
                 }
-                "push" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_push = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                b"push" => {
+                    field_push = Some(decoder.bool()?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1040,47 +991,25 @@ impl<'a> NotificationDefsPreferenceCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x64\x6c\x69\x73\x74", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Bool(b) = value {
-                field_list = Some(b);
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-            }
+            field_list = Some(decoder.bool()?);
             Ok(())
         })?;
         entries.try_field(b"\x64\x70\x75\x73\x68", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Bool(b) = value {
-                field_push = Some(b);
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-            }
+            field_push = Some(decoder.bool()?);
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"list" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_list = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_list = Some(decoder.bool()?);
                 }
                 b"push" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_push = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_push = Some(decoder.bool()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -1130,7 +1059,7 @@ pub struct NotificationDefsPreferences {
 
 impl NotificationDefsPreferences {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(975);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1273,57 +1202,127 @@ impl NotificationDefsPreferences {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x63\x68\x61\x74", |decoder| {
+            field_chat = Some(NotificationDefsChatPreference::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x64\x6c\x69\x6b\x65", |decoder| {
+            field_like = Some(NotificationDefsFilterablePreference::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x71\x75\x6f\x74\x65", |decoder| {
+            field_quote = Some(NotificationDefsFilterablePreference::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x72\x65\x70\x6c\x79", |decoder| {
+            field_reply = Some(NotificationDefsFilterablePreference::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x66\x6f\x6c\x6c\x6f\x77", |decoder| {
+            field_follow = Some(NotificationDefsFilterablePreference::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x72\x65\x70\x6f\x73\x74", |decoder| {
+            field_repost = Some(NotificationDefsFilterablePreference::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x6d\x65\x6e\x74\x69\x6f\x6e", |decoder| {
+            field_mention = Some(NotificationDefsFilterablePreference::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x68\x76\x65\x72\x69\x66\x69\x65\x64", |decoder| {
+            field_verified = Some(NotificationDefsPreference::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x75\x6e\x76\x65\x72\x69\x66\x69\x65\x64", |decoder| {
+            field_unverified = Some(NotificationDefsPreference::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6d\x6c\x69\x6b\x65\x56\x69\x61\x52\x65\x70\x6f\x73\x74",
+            |decoder| {
+                field_like_via_repost =
+                    Some(NotificationDefsFilterablePreference::decode_cbor(decoder)?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6e\x73\x75\x62\x73\x63\x72\x69\x62\x65\x64\x50\x6f\x73\x74",
+            |decoder| {
+                field_subscribed_post = Some(NotificationDefsPreference::decode_cbor(decoder)?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6f\x72\x65\x70\x6f\x73\x74\x56\x69\x61\x52\x65\x70\x6f\x73\x74",
+            |decoder| {
+                field_repost_via_repost =
+                    Some(NotificationDefsFilterablePreference::decode_cbor(decoder)?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x71\x73\x74\x61\x72\x74\x65\x72\x70\x61\x63\x6b\x4a\x6f\x69\x6e\x65\x64",
+            |decoder| {
+                field_starterpack_joined = Some(NotificationDefsPreference::decode_cbor(decoder)?);
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "chat" => {
+                b"chat" => {
                     field_chat = Some(NotificationDefsChatPreference::decode_cbor(decoder)?);
                 }
-                "like" => {
+                b"like" => {
                     field_like = Some(NotificationDefsFilterablePreference::decode_cbor(decoder)?);
                 }
-                "quote" => {
+                b"quote" => {
                     field_quote = Some(NotificationDefsFilterablePreference::decode_cbor(decoder)?);
                 }
-                "reply" => {
+                b"reply" => {
                     field_reply = Some(NotificationDefsFilterablePreference::decode_cbor(decoder)?);
                 }
-                "follow" => {
+                b"follow" => {
                     field_follow =
                         Some(NotificationDefsFilterablePreference::decode_cbor(decoder)?);
                 }
-                "repost" => {
+                b"repost" => {
                     field_repost =
                         Some(NotificationDefsFilterablePreference::decode_cbor(decoder)?);
                 }
-                "mention" => {
+                b"mention" => {
                     field_mention =
                         Some(NotificationDefsFilterablePreference::decode_cbor(decoder)?);
                 }
-                "verified" => {
+                b"verified" => {
                     field_verified = Some(NotificationDefsPreference::decode_cbor(decoder)?);
                 }
-                "unverified" => {
+                b"unverified" => {
                     field_unverified = Some(NotificationDefsPreference::decode_cbor(decoder)?);
                 }
-                "likeViaRepost" => {
+                b"likeViaRepost" => {
                     field_like_via_repost =
                         Some(NotificationDefsFilterablePreference::decode_cbor(decoder)?);
                 }
-                "subscribedPost" => {
+                b"subscribedPost" => {
                     field_subscribed_post = Some(NotificationDefsPreference::decode_cbor(decoder)?);
                 }
-                "repostViaRepost" => {
+                b"repostViaRepost" => {
                     field_repost_via_repost =
                         Some(NotificationDefsFilterablePreference::decode_cbor(decoder)?);
                 }
-                "starterpackJoined" => {
+                b"starterpackJoined" => {
                     field_starterpack_joined =
                         Some(NotificationDefsPreference::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1750,11 +1749,9 @@ impl<'a> NotificationDefsPreferencesCborView<'a> {
                         Some(NotificationDefsPreferenceCborView::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -1829,7 +1826,7 @@ pub struct NotificationDefsRecordDeleted {
 
 impl NotificationDefsRecordDeleted {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(16);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1868,12 +1865,16 @@ impl NotificationDefsRecordDeleted {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1954,11 +1955,9 @@ impl<'a> NotificationDefsRecordDeletedCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -1990,7 +1989,7 @@ pub struct NotificationDefsSubjectActivitySubscription {
 
 impl NotificationDefsSubjectActivitySubscription {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(143);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -2045,27 +2044,41 @@ impl NotificationDefsSubjectActivitySubscription {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x67\x73\x75\x62\x6a\x65\x63\x74", |decoder| {
+            field_subject = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x74\x61\x63\x74\x69\x76\x69\x74\x79\x53\x75\x62\x73\x63\x72\x69\x70\x74\x69\x6f\x6e",
+            |decoder| {
+                field_activity_subscription =
+                    Some(NotificationDefsActivitySubscription::decode_cbor(decoder)?);
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "subject" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_subject = Some(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"subject" => {
+                    field_subject = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "activitySubscription" => {
+                b"activitySubscription" => {
                     field_activity_subscription =
                         Some(NotificationDefsActivitySubscription::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -2187,15 +2200,10 @@ impl<'a> NotificationDefsSubjectActivitySubscriptionCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x67\x73\x75\x62\x6a\x65\x63\x74", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_subject = Some(
-                    crate::syntax::Did::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_subject = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         entries.try_field(
@@ -2210,15 +2218,10 @@ impl<'a> NotificationDefsSubjectActivitySubscriptionCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"subject" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_subject = Some(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_subject = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 b"activitySubscription" => {
                     field_activity_subscription = Some(
@@ -2226,11 +2229,9 @@ impl<'a> NotificationDefsSubjectActivitySubscriptionCborView<'a> {
                     );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

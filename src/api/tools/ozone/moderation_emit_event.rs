@@ -649,7 +649,7 @@ impl<'de> serde::Deserialize<'de> for ModerationEmitEventInputEventUnion {
 
 impl ModerationEmitEventInputEventUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -754,32 +754,11 @@ impl ModerationEmitEventInputEventUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "tools.ozone.moderation.defs#modEventTakedown" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner = crate::api::tools::ozone::ModerationDefsModEventTakedown::decode_cbor(
-                    &mut dec,
+                    probe.into_decoder(),
                 )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsModEventTakedown(Box::new(
@@ -788,10 +767,9 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#modEventAcknowledge" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner =
                     crate::api::tools::ozone::ModerationDefsModEventAcknowledge::decode_cbor(
-                        &mut dec,
+                        probe.into_decoder(),
                     )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsModEventAcknowledge(
@@ -800,9 +778,8 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#modEventEscalate" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner = crate::api::tools::ozone::ModerationDefsModEventEscalate::decode_cbor(
-                    &mut dec,
+                    probe.into_decoder(),
                 )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsModEventEscalate(Box::new(
@@ -811,9 +788,9 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#modEventComment" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::tools::ozone::ModerationDefsModEventComment::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ModerationDefsModEventComment::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsModEventComment(Box::new(
                         inner,
@@ -821,9 +798,9 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#modEventLabel" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::tools::ozone::ModerationDefsModEventLabel::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ModerationDefsModEventLabel::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsModEventLabel(Box::new(
                         inner,
@@ -831,9 +808,9 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#modEventReport" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::tools::ozone::ModerationDefsModEventReport::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ModerationDefsModEventReport::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsModEventReport(Box::new(
                         inner,
@@ -841,15 +818,15 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#modEventMute" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::tools::ozone::ModerationDefsModEventMute::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ModerationDefsModEventMute::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ModerationEmitEventInputEventUnion::ModerationDefsModEventMute(Box::new(inner)))
             }
             "tools.ozone.moderation.defs#modEventUnmute" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::tools::ozone::ModerationDefsModEventUnmute::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ModerationDefsModEventUnmute::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsModEventUnmute(Box::new(
                         inner,
@@ -857,10 +834,9 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#modEventMuteReporter" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner =
                     crate::api::tools::ozone::ModerationDefsModEventMuteReporter::decode_cbor(
-                        &mut dec,
+                        probe.into_decoder(),
                     )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsModEventMuteReporter(
@@ -869,10 +845,9 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#modEventUnmuteReporter" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner =
                     crate::api::tools::ozone::ModerationDefsModEventUnmuteReporter::decode_cbor(
-                        &mut dec,
+                        probe.into_decoder(),
                     )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsModEventUnmuteReporter(
@@ -881,10 +856,9 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#modEventReverseTakedown" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner =
                     crate::api::tools::ozone::ModerationDefsModEventReverseTakedown::decode_cbor(
-                        &mut dec,
+                        probe.into_decoder(),
                     )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsModEventReverseTakedown(
@@ -893,10 +867,9 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#modEventResolveAppeal" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner =
                     crate::api::tools::ozone::ModerationDefsModEventResolveAppeal::decode_cbor(
-                        &mut dec,
+                        probe.into_decoder(),
                     )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsModEventResolveAppeal(
@@ -905,9 +878,9 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#modEventEmail" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::tools::ozone::ModerationDefsModEventEmail::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ModerationDefsModEventEmail::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsModEventEmail(Box::new(
                         inner,
@@ -915,9 +888,9 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#modEventDivert" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::tools::ozone::ModerationDefsModEventDivert::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ModerationDefsModEventDivert::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsModEventDivert(Box::new(
                         inner,
@@ -925,21 +898,21 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#modEventTag" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::tools::ozone::ModerationDefsModEventTag::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ModerationDefsModEventTag::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ModerationEmitEventInputEventUnion::ModerationDefsModEventTag(Box::new(inner)))
             }
             "tools.ozone.moderation.defs#accountEvent" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::tools::ozone::ModerationDefsAccountEvent::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ModerationDefsAccountEvent::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ModerationEmitEventInputEventUnion::ModerationDefsAccountEvent(Box::new(inner)))
             }
             "tools.ozone.moderation.defs#identityEvent" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::tools::ozone::ModerationDefsIdentityEvent::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ModerationDefsIdentityEvent::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsIdentityEvent(Box::new(
                         inner,
@@ -947,16 +920,15 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#recordEvent" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::tools::ozone::ModerationDefsRecordEvent::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ModerationDefsRecordEvent::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ModerationEmitEventInputEventUnion::ModerationDefsRecordEvent(Box::new(inner)))
             }
             "tools.ozone.moderation.defs#modEventPriorityScore" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner =
                     crate::api::tools::ozone::ModerationDefsModEventPriorityScore::decode_cbor(
-                        &mut dec,
+                        probe.into_decoder(),
                     )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsModEventPriorityScore(
@@ -965,9 +937,8 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#ageAssuranceEvent" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner = crate::api::tools::ozone::ModerationDefsAgeAssuranceEvent::decode_cbor(
-                    &mut dec,
+                    probe.into_decoder(),
                 )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsAgeAssuranceEvent(Box::new(
@@ -976,10 +947,9 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#ageAssuranceOverrideEvent" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner =
                     crate::api::tools::ozone::ModerationDefsAgeAssuranceOverrideEvent::decode_cbor(
-                        &mut dec,
+                        probe.into_decoder(),
                     )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsAgeAssuranceOverrideEvent(
@@ -988,10 +958,9 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#ageAssurancePurgeEvent" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner =
                     crate::api::tools::ozone::ModerationDefsAgeAssurancePurgeEvent::decode_cbor(
-                        &mut dec,
+                        probe.into_decoder(),
                     )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsAgeAssurancePurgeEvent(
@@ -1000,8 +969,7 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#revokeAccountCredentialsEvent" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::tools::ozone::ModerationDefsRevokeAccountCredentialsEvent::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ModerationDefsRevokeAccountCredentialsEvent::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsRevokeAccountCredentialsEvent(
                         Box::new(inner),
@@ -1009,10 +977,9 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#scheduleTakedownEvent" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner =
                     crate::api::tools::ozone::ModerationDefsScheduleTakedownEvent::decode_cbor(
-                        &mut dec,
+                        probe.into_decoder(),
                     )?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsScheduleTakedownEvent(
@@ -1021,21 +988,23 @@ impl ModerationEmitEventInputEventUnion {
                 )
             }
             "tools.ozone.moderation.defs#cancelScheduledTakedownEvent" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::tools::ozone::ModerationDefsCancelScheduledTakedownEvent::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ModerationDefsCancelScheduledTakedownEvent::decode_cbor(probe.into_decoder())?;
                 Ok(
                     ModerationEmitEventInputEventUnion::ModerationDefsCancelScheduledTakedownEvent(
                         Box::new(inner),
                     ),
                 )
             }
-            _ => Ok(ModerationEmitEventInputEventUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ModerationEmitEventInputEventUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
@@ -1121,7 +1090,7 @@ impl<'de> serde::Deserialize<'de> for ModerationEmitEventInputSubjectUnion {
 
 impl ModerationEmitEventInputSubjectUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1153,49 +1122,32 @@ impl ModerationEmitEventInputSubjectUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "com.atproto.admin.defs#repoRef" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::com::atproto::AdminDefsRepoRef::decode_cbor(&mut dec)?;
+                let inner =
+                    crate::api::com::atproto::AdminDefsRepoRef::decode_cbor(probe.into_decoder())?;
                 Ok(ModerationEmitEventInputSubjectUnion::AdminDefsRepoRef(
                     Box::new(inner),
                 ))
             }
             "com.atproto.repo.strongRef" | "com.atproto.repo.strongRef#main" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::com::atproto::RepoStrongRef::decode_cbor(&mut dec)?;
+                let inner =
+                    crate::api::com::atproto::RepoStrongRef::decode_cbor(probe.into_decoder())?;
                 Ok(ModerationEmitEventInputSubjectUnion::RepoStrongRef(
                     Box::new(inner),
                 ))
             }
-            _ => Ok(ModerationEmitEventInputSubjectUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ModerationEmitEventInputSubjectUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
@@ -1328,7 +1280,7 @@ impl<'de> serde::Deserialize<'de> for ModerationEmitEventReportActionSubjectsUni
 
 impl ModerationEmitEventReportActionSubjectsUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1364,54 +1316,37 @@ impl ModerationEmitEventReportActionSubjectsUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "com.atproto.admin.defs#repoRef" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::com::atproto::AdminDefsRepoRef::decode_cbor(&mut dec)?;
+                let inner =
+                    crate::api::com::atproto::AdminDefsRepoRef::decode_cbor(probe.into_decoder())?;
                 Ok(ModerationEmitEventReportActionSubjectsUnion::AdminDefsRepoRef(Box::new(inner)))
             }
             "com.atproto.repo.strongRef" | "com.atproto.repo.strongRef#main" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::com::atproto::RepoStrongRef::decode_cbor(&mut dec)?;
+                let inner =
+                    crate::api::com::atproto::RepoStrongRef::decode_cbor(probe.into_decoder())?;
                 Ok(ModerationEmitEventReportActionSubjectsUnion::RepoStrongRef(
                     Box::new(inner),
                 ))
             }
-            _ => Ok(ModerationEmitEventReportActionSubjectsUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ModerationEmitEventReportActionSubjectsUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl ModerationEmitEventReportAction {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(48);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1598,116 +1533,122 @@ impl ModerationEmitEventReportAction {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x61\x6c\x6c", |decoder| {
+            field_all = Some(decoder.bool()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x63\x69\x64\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_ids.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_ids.push(arr.decoder.i64()?);
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x64\x6e\x6f\x74\x65", |decoder| {
+            field_note = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x74\x79\x70\x65\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_types.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_types.push(arr.decoder.text()?.to_owned());
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x68\x61\x6c\x6c\x4f\x77\x6e\x65\x64", |decoder| {
+            field_all_owned = Some(decoder.bool()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x68\x73\x75\x62\x6a\x65\x63\x74\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_subjects.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_subjects.push(ModerationEmitEventReportActionSubjectsUnion::decode_cbor(
+                    arr.decoder,
+                )?);
+            }
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x69\x73\x41\x75\x74\x6f\x6d\x61\x74\x65\x64",
+            |decoder| {
+                field_is_automated = Some(decoder.bool()?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6c\x73\x75\x62\x6a\x65\x63\x74\x54\x79\x70\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_subject_types.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_subject_types.push(arr.decoder.text()?.to_owned());
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "all" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_all = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
+                b"all" => {
+                    field_all = Some(decoder.bool()?);
+                }
+                b"ids" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_ids.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_ids.push(arr.decoder.i64()?);
                     }
                 }
-                "ids" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            match item {
-                                crate::cbor::Value::Unsigned(n) => {
-                                    field_ids.push(i64::try_from(n).map_err(|_| {
-                                        crate::cbor::CborError::InvalidCbor(
-                                            "integer out of i64 range".into(),
-                                        )
-                                    })?)
-                                }
-                                crate::cbor::Value::Signed(n) => field_ids.push(n),
-                                _ => {
-                                    return Err(crate::cbor::CborError::InvalidCbor(
-                                        "expected integer in array".into(),
-                                    ));
-                                }
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"note" => {
+                    field_note = Some(decoder.text()?.to_owned());
+                }
+                b"types" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_types.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_types.push(arr.decoder.text()?.to_owned());
                     }
                 }
-                "note" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_note = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                b"allOwned" => {
+                    field_all_owned = Some(decoder.bool()?);
+                }
+                b"subjects" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_subjects.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_subjects.push(
+                            ModerationEmitEventReportActionSubjectsUnion::decode_cbor(arr.decoder)?,
+                        );
                     }
                 }
-                "types" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_types.push(s.to_string());
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor(
-                                    "expected text in array".into(),
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
+                b"isAutomated" => {
+                    field_is_automated = Some(decoder.bool()?);
                 }
-                "allOwned" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_all_owned = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
-                }
-                "subjects" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            let raw = crate::cbor::encode_value(&item)?;
-                            let mut dec = crate::cbor::Decoder::new(&raw);
-                            field_subjects.push(
-                                ModerationEmitEventReportActionSubjectsUnion::decode_cbor(
-                                    &mut dec,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "isAutomated" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_is_automated = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
-                }
-                "subjectTypes" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_subject_types.push(s.to_string());
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor(
-                                    "expected text in array".into(),
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"subjectTypes" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_subject_types.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_subject_types.push(arr.decoder.text()?.to_owned());
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1930,36 +1871,15 @@ impl<'a> ModerationEmitEventReportActionCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x63\x61\x6c\x6c", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Bool(b) = value {
-                field_all = Some(b);
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-            }
+            field_all = Some(decoder.bool()?);
             Ok(())
         })?;
         entries.try_field(b"\x63\x69\x64\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    match item {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_ids.push(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?)
-                        }
-                        crate::cbor::Value::Signed(n) => field_ids.push(n),
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer in array".into(),
-                            ));
-                        }
-                    }
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_ids.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_ids.push(arr.decoder.i64()?);
             }
             Ok(())
         })?;
@@ -1968,74 +1888,44 @@ impl<'a> ModerationEmitEventReportActionCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x65\x74\x79\x70\x65\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    if let crate::cbor::Value::Text(s) = item {
-                        field_types.push(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected text in array".into(),
-                        ));
-                    }
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_types.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_types.push(arr.decoder.text()?.to_owned());
             }
             Ok(())
         })?;
         entries.try_field(b"\x68\x61\x6c\x6c\x4f\x77\x6e\x65\x64", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Bool(b) = value {
-                field_all_owned = Some(b);
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-            }
+            field_all_owned = Some(decoder.bool()?);
             Ok(())
         })?;
         entries.try_field(b"\x68\x73\x75\x62\x6a\x65\x63\x74\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    let raw = crate::cbor::encode_value(&item)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_subjects.push(ModerationEmitEventReportActionSubjectsUnion::decode_cbor(
-                        &mut dec,
-                    )?);
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_subjects.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_subjects.push(ModerationEmitEventReportActionSubjectsUnion::decode_cbor(
+                    arr.decoder,
+                )?);
             }
             Ok(())
         })?;
         entries.try_field(
             b"\x6b\x69\x73\x41\x75\x74\x6f\x6d\x61\x74\x65\x64",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Bool(b) = value {
-                    field_is_automated = Some(b);
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                }
+                field_is_automated = Some(decoder.bool()?);
                 Ok(())
             },
         )?;
         entries.try_field(
             b"\x6c\x73\x75\x62\x6a\x65\x63\x74\x54\x79\x70\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        if let crate::cbor::Value::Text(s) = item {
-                            field_subject_types.push(s.to_string());
-                        } else {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected text in array".into(),
-                            ));
-                        }
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_subject_types.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_subject_types.push(arr.decoder.text()?.to_owned());
                 }
                 Ok(())
             },
@@ -2043,110 +1933,55 @@ impl<'a> ModerationEmitEventReportActionCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"all" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_all = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_all = Some(decoder.bool()?);
                 }
                 b"ids" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            match item {
-                                crate::cbor::Value::Unsigned(n) => {
-                                    field_ids.push(i64::try_from(n).map_err(|_| {
-                                        crate::cbor::CborError::InvalidCbor(
-                                            "integer out of i64 range".into(),
-                                        )
-                                    })?)
-                                }
-                                crate::cbor::Value::Signed(n) => field_ids.push(n),
-                                _ => {
-                                    return Err(crate::cbor::CborError::InvalidCbor(
-                                        "expected integer in array".into(),
-                                    ));
-                                }
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_ids.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_ids.push(arr.decoder.i64()?);
                     }
                 }
                 b"note" => {
                     field_note = Some(decoder.text()?);
                 }
                 b"types" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_types.push(s.to_string());
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor(
-                                    "expected text in array".into(),
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_types.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_types.push(arr.decoder.text()?.to_owned());
                     }
                 }
                 b"allOwned" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_all_owned = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_all_owned = Some(decoder.bool()?);
                 }
                 b"subjects" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            let raw = crate::cbor::encode_value(&item)?;
-                            let mut dec = crate::cbor::Decoder::new(&raw);
-                            field_subjects.push(
-                                ModerationEmitEventReportActionSubjectsUnion::decode_cbor(
-                                    &mut dec,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_subjects.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_subjects.push(
+                            ModerationEmitEventReportActionSubjectsUnion::decode_cbor(arr.decoder)?,
+                        );
                     }
                 }
                 b"isAutomated" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_is_automated = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_is_automated = Some(decoder.bool()?);
                 }
                 b"subjectTypes" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_subject_types.push(s.to_string());
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor(
-                                    "expected text in array".into(),
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_subject_types.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_subject_types.push(arr.decoder.text()?.to_owned());
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

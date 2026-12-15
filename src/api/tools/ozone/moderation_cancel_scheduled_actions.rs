@@ -20,7 +20,7 @@ pub struct ModerationCancelScheduledActionsCancellationResults {
 
 impl ModerationCancelScheduledActionsCancellationResults {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(65);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -89,40 +89,68 @@ impl ModerationCancelScheduledActionsCancellationResults {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x66\x66\x61\x69\x6c\x65\x64", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_failed.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_failed.push(
+                    ModerationCancelScheduledActionsFailedCancellation::decode_cbor(arr.decoder)?,
+                );
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x73\x75\x63\x63\x65\x65\x64\x65\x64", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_succeeded.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_succeeded.push(
+                    crate::syntax::Did::try_from(arr.decoder.text()?)
+                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                );
+            }
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "failed" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_failed.push(ModerationCancelScheduledActionsFailedCancellation::from_cbor_value(item)?);
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"failed" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_failed.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_failed.push(
+                            ModerationCancelScheduledActionsFailedCancellation::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
-                "succeeded" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_succeeded.push(crate::syntax::Did::try_from(s).map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?);
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor("expected text in array".into()));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"succeeded" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_succeeded.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_succeeded.push(
+                            crate::syntax::Did::try_from(arr.decoder.text()?)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
-        }) { result?; }
+        }) {
+            result?;
+        }
 
         Ok(ModerationCancelScheduledActionsCancellationResults {
             failed: field_failed,
@@ -235,73 +263,64 @@ impl<'a> ModerationCancelScheduledActionsCancellationResultsCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x66\x66\x61\x69\x6c\x65\x64", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_failed.push(
-                        ModerationCancelScheduledActionsFailedCancellation::from_cbor_value(item)?,
-                    );
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_failed.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_failed.push(
+                    ModerationCancelScheduledActionsFailedCancellation::decode_cbor(arr.decoder)?,
+                );
             }
             Ok(())
         })?;
         entries.try_field(b"\x69\x73\x75\x63\x63\x65\x65\x64\x65\x64", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    if let crate::cbor::Value::Text(s) = item {
-                        field_succeeded.push(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected text in array".into(),
-                        ));
-                    }
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_succeeded.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_succeeded.push(
+                    crate::syntax::Did::try_from(arr.decoder.text()?)
+                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                );
             }
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"failed" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_failed.push(ModerationCancelScheduledActionsFailedCancellation::from_cbor_value(item)?);
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_failed.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_failed.push(
+                            ModerationCancelScheduledActionsFailedCancellation::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 b"succeeded" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_succeeded.push(crate::syntax::Did::try_from(s).map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?);
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor("expected text in array".into()));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_succeeded.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_succeeded.push(
+                            crate::syntax::Did::try_from(arr.decoder.text()?)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into()))?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
             Ok(())
-        }) { result?; }
+        }) {
+            result?;
+        }
         drop(entries);
         Ok(Self {
             failed: field_failed,
@@ -330,7 +349,7 @@ pub struct ModerationCancelScheduledActionsFailedCancellation {
 
 impl ModerationCancelScheduledActionsFailedCancellation {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(120);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -402,39 +421,43 @@ impl ModerationCancelScheduledActionsFailedCancellation {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x64\x69\x64", |decoder| {
+            field_did = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x65\x72\x72\x6f\x72", |decoder| {
+            field_error = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x65\x72\x72\x6f\x72\x43\x6f\x64\x65", |decoder| {
+            field_error_code = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "did" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_did = Some(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"did" => {
+                    field_did = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "error" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_error = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"error" => {
+                    field_error = Some(decoder.text()?.to_owned());
                 }
-                "errorCode" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_error_code = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"errorCode" => {
+                    field_error_code = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -565,15 +588,10 @@ impl<'a> ModerationCancelScheduledActionsFailedCancellationCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x63\x64\x69\x64", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_did = Some(
-                    crate::syntax::Did::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_did = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         entries.try_field(b"\x65\x65\x72\x72\x6f\x72", |decoder| {
@@ -587,15 +605,10 @@ impl<'a> ModerationCancelScheduledActionsFailedCancellationCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"did" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_did = Some(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_did = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 b"error" => {
                     field_error = Some(decoder.text()?);
@@ -604,11 +617,9 @@ impl<'a> ModerationCancelScheduledActionsFailedCancellationCborView<'a> {
                     field_error_code = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

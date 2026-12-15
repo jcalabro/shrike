@@ -2,12 +2,14 @@
 // VerifierError intentionally keeps full typed context for untrusted sync data
 // so callers can distinguish recovery actions without parsing strings.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::cbor::Cid;
-use crate::mst::{BlockStore, MstError, Tree};
+use crate::cbor::cid::{CidMap, FastHashState};
+use crate::mst::{BlockSource, BlockStore, DetachedTree, MstError};
 use crate::repo::Commit;
 use crate::sync::{RawCommit, RawRepoOp, VerifierError};
 use crate::syntax::Did;
@@ -20,8 +22,8 @@ use crate::syntax::Did;
 /// the `BlockStore` implementation.
 #[derive(Debug)]
 pub struct CarBlockStore {
-    blocks: Arc<HashMap<Cid, Vec<u8>>>,
-    generated: RefCell<HashMap<Cid, Vec<u8>>>,
+    blocks: Arc<CidMap<Vec<u8>>>,
+    generated: RefCell<CidMap<Vec<u8>>>,
 }
 
 impl Clone for CarBlockStore {
@@ -34,10 +36,10 @@ impl Clone for CarBlockStore {
 }
 
 impl CarBlockStore {
-    pub(crate) fn new(blocks: HashMap<Cid, Vec<u8>>) -> Self {
+    pub(crate) fn new(blocks: CidMap<Vec<u8>>) -> Self {
         Self {
             blocks: Arc::new(blocks),
-            generated: RefCell::new(HashMap::new()),
+            generated: RefCell::new(CidMap::default()),
         }
     }
 
@@ -89,6 +91,16 @@ impl BlockStore for CarBlockStore {
     }
 }
 
+impl BlockSource for CarBlockStore {
+    #[inline]
+    fn read_block(&self, cid: &Cid) -> Result<Option<Cow<'_, [u8]>>, MstError> {
+        if let Some(data) = self.blocks.get(cid) {
+            return Ok(Some(Cow::Borrowed(data.as_slice())));
+        }
+        Ok(self.generated_block(cid).map(Cow::Owned))
+    }
+}
+
 #[derive(Debug)]
 pub struct DecodedCommitCar {
     pub inner: Commit,
@@ -119,7 +131,7 @@ pub fn decode_commit_car(raw: &RawCommit) -> Result<DecodedCommitCar, VerifierEr
         });
     }
 
-    let mut block_map = HashMap::with_capacity(blocks.len());
+    let mut block_map = CidMap::with_capacity_and_hasher(blocks.len(), FastHashState::default());
     for block in blocks {
         let computed = Cid::compute(block.cid.codec(), block.data);
         if computed != block.cid {
@@ -219,7 +231,20 @@ pub fn decode_sync_commit(did: &Did, rev: &str, blocks: &[u8]) -> Result<Commit,
 }
 
 pub fn find_duplicate_path(ops: &[RawRepoOp]) -> Option<&str> {
-    let mut seen = HashSet::with_capacity(ops.len());
+    // 99%+ of firehose commits have 1..=8 ops: quadratic O(N^2) over <= 8 string
+    // slices avoids allocating a HashSet on every commit.
+    if ops.len() <= 8 {
+        for i in 1..ops.len() {
+            let p = ops[i].path.as_str();
+            for prev in &ops[..i] {
+                if prev.path.as_str() == p {
+                    return Some(p);
+                }
+            }
+        }
+        return None;
+    }
+    let mut seen = HashSet::with_capacity_and_hasher(ops.len(), FastHashState::default());
     for op in ops {
         if !seen.insert(op.path.as_str()) {
             return Some(op.path.as_str());
@@ -238,7 +263,7 @@ pub fn invert_commit(raw: &RawCommit) -> Result<Cid, VerifierError> {
     }
 
     let decoded = decode_commit_car(raw)?;
-    invert_decoded_commit(raw, &decoded.inner, &decoded.store)
+    invert_decoded_commit_inner(raw, &decoded.inner, &decoded.store)
 }
 
 pub fn invert_decoded_commit(
@@ -253,13 +278,22 @@ pub fn invert_decoded_commit(
             path: path.to_owned(),
         });
     }
+    invert_decoded_commit_inner(raw, inner, store)
+}
 
-    let mut tree = Tree::load(Box::new(store.clone()), inner.data);
+fn invert_decoded_commit_inner(
+    raw: &RawCommit,
+    inner: &Commit,
+    store: &CarBlockStore,
+) -> Result<Cid, VerifierError> {
+    // Drive DetachedTree directly over `store` as a borrowing `BlockSource`
+    // (avoiding `Box<dyn BlockStore>` + `Vec<u8>` block clones on every read).
+    let mut tree = DetachedTree::load(inner.data);
 
     for op in raw.ops.iter().rev() {
         match op.action.as_str() {
             "create" => {
-                tree.remove(&op.path)
+                tree.remove(store, &op.path)
                     .map_err(|source| mst_inversion_error(raw, source))?;
             }
             "update" | "delete" => {
@@ -269,7 +303,7 @@ pub fn invert_decoded_commit(
                         format!("missing prev for {} op at {}", op.action, op.path),
                     )
                 })?;
-                tree.insert(op.path.clone(), prev)
+                tree.insert(store, op.path.clone(), prev)
                     .map_err(|source| mst_inversion_error(raw, source))?;
             }
             _ => {
@@ -281,8 +315,15 @@ pub fn invert_decoded_commit(
         }
     }
 
-    tree.root_cid()
-        .map_err(|source| mst_inversion_error(raw, source))
+    let write = tree
+        .flush()
+        .map_err(|source| mst_inversion_error(raw, source))?;
+    for (cid, data) in write.new_blocks {
+        store
+            .put_block(cid, data)
+            .map_err(|source| mst_inversion_error(raw, source))?;
+    }
+    Ok(write.root)
 }
 
 pub fn check_op_cids(
@@ -290,7 +331,7 @@ pub fn check_op_cids(
     data_cid: Cid,
     store: &CarBlockStore,
 ) -> Result<(), VerifierError> {
-    let mut tree = Tree::load(Box::new(store.clone()), data_cid);
+    let mut tree = DetachedTree::load(data_cid);
 
     for op in &raw.ops {
         match op.action.as_str() {
@@ -304,15 +345,15 @@ pub fn check_op_cids(
                         actual: None,
                     });
                 };
-                let actual = tree
-                    .get(&op.path)
-                    .map_err(|_| VerifierError::OpCidMismatch {
-                        did: raw.repo.clone(),
-                        rev: raw.rev.to_string(),
-                        path: op.path.clone(),
-                        expected: Some(expected),
-                        actual: None,
-                    })?;
+                let actual =
+                    tree.get(store, &op.path)
+                        .map_err(|_| VerifierError::OpCidMismatch {
+                            did: raw.repo.clone(),
+                            rev: raw.rev.to_string(),
+                            path: op.path.clone(),
+                            expected: Some(expected),
+                            actual: None,
+                        })?;
                 if actual != Some(expected) {
                     return Err(VerifierError::OpCidMismatch {
                         did: raw.repo.clone(),
@@ -333,15 +374,15 @@ pub fn check_op_cids(
                         actual: Some(claimed),
                     });
                 }
-                let actual = tree
-                    .get(&op.path)
-                    .map_err(|_| VerifierError::OpCidMismatch {
-                        did: raw.repo.clone(),
-                        rev: raw.rev.to_string(),
-                        path: op.path.clone(),
-                        expected: None,
-                        actual: None,
-                    })?;
+                let actual =
+                    tree.get(store, &op.path)
+                        .map_err(|_| VerifierError::OpCidMismatch {
+                            did: raw.repo.clone(),
+                            rev: raw.rev.to_string(),
+                            path: op.path.clone(),
+                            expected: None,
+                            actual: None,
+                        })?;
                 if actual.is_some() {
                     return Err(VerifierError::OpCidMismatch {
                         did: raw.repo.clone(),

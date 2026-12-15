@@ -29,7 +29,7 @@ pub struct ReportQueryModeratorActivityActivityRow {
 
 impl ReportQueryModeratorActivityActivityRow {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(202);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -194,130 +194,109 @@ impl ReportQueryModeratorActivityActivityRow {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x62\x69\x64", |decoder| {
+            field_id = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x64\x74\x79\x70\x65", |decoder| {
+            field_type = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x65\x76\x65\x6e\x74", |decoder| {
+            field_event =
+                Some(crate::api::tools::ozone::ModerationDefsModEventView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x73\x6f\x75\x72\x63\x65", |decoder| {
+            field_source = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x73\x75\x62\x6a\x65\x63\x74", |decoder| {
+            field_subject = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x68\x61\x63\x74\x69\x76\x69\x74\x79", |decoder| {
+            field_activity =
+                Some(crate::api::tools::ozone::ReportDefsReportActivityView::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x68\x72\x65\x70\x6f\x72\x74\x49\x64", |decoder| {
+            field_report_id = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x63\x72\x65\x61\x74\x65\x64\x41\x74", |decoder| {
+            field_created_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x63\x72\x65\x61\x74\x65\x64\x42\x79", |decoder| {
+            field_created_by = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6d\x61\x63\x74\x69\x6f\x6e\x45\x76\x65\x6e\x74\x49\x64",
+            |decoder| {
+                field_action_event_id = Some(decoder.i64()?);
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "id" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_id = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_id = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"id" => {
+                    field_id = Some(decoder.i64()?);
                 }
-                "type" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_type = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"type" => {
+                    field_type = Some(decoder.text()?.to_owned());
                 }
-                "event" => {
+                b"event" => {
                     field_event = Some(
                         crate::api::tools::ozone::ModerationDefsModEventView::decode_cbor(decoder)?,
                     );
                 }
-                "source" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_source = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"source" => {
+                    field_source = Some(decoder.text()?.to_owned());
                 }
-                "subject" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_subject = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"subject" => {
+                    field_subject = Some(decoder.text()?.to_owned());
                 }
-                "activity" => {
+                b"activity" => {
                     field_activity = Some(
                         crate::api::tools::ozone::ReportDefsReportActivityView::decode_cbor(
                             decoder,
                         )?,
                     );
                 }
-                "reportId" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_report_id = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_report_id = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"reportId" => {
+                    field_report_id = Some(decoder.i64()?);
                 }
-                "createdAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_created_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"createdAt" => {
+                    field_created_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "createdBy" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_created_by = Some(
-                            crate::syntax::Did::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"createdBy" => {
+                    field_created_by = Some(
+                        crate::syntax::Did::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "actionEventId" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_action_event_id = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_action_event_id = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"actionEventId" => {
+                    field_action_event_id = Some(decoder.i64()?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -591,22 +570,7 @@ impl<'a> ReportQueryModeratorActivityActivityRowCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x62\x69\x64", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_id = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_id = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_id = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(b"\x64\x74\x79\x70\x65", |decoder| {
@@ -636,22 +600,7 @@ impl<'a> ReportQueryModeratorActivityActivityRowCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x68\x72\x65\x70\x6f\x72\x74\x49\x64", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_report_id = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_report_id = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_report_id = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(b"\x69\x63\x72\x65\x61\x74\x65\x64\x41\x74", |decoder| {
@@ -662,48 +611,23 @@ impl<'a> ReportQueryModeratorActivityActivityRowCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x69\x63\x72\x65\x61\x74\x65\x64\x42\x79", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_created_by = Some(
-                    crate::syntax::Did::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_created_by = Some(
+                crate::syntax::Did::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         entries.try_field(
             b"\x6d\x61\x63\x74\x69\x6f\x6e\x45\x76\x65\x6e\x74\x49\x64",
             |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_action_event_id = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_action_event_id = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
+                field_action_event_id = Some(decoder.i64()?);
                 Ok(())
             },
         )?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"id" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => { field_id = Some(i64::try_from(n).map_err(|_| crate::cbor::CborError::InvalidCbor("integer out of i64 range".into()))?); }
-                        crate::cbor::Value::Signed(n) => { field_id = Some(n); }
-                        _ => return Err(crate::cbor::CborError::InvalidCbor("expected integer".into())),
-                    }
+                    field_id = Some(decoder.i64()?);
                 }
                 b"type" => {
                     field_type = Some(decoder.text()?);
@@ -721,36 +645,21 @@ impl<'a> ReportQueryModeratorActivityActivityRowCborView<'a> {
                     field_activity = Some(crate::api::tools::ozone::ReportDefsReportActivityViewCborView::decode_cbor(decoder)?);
                 }
                 b"reportId" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => { field_report_id = Some(i64::try_from(n).map_err(|_| crate::cbor::CborError::InvalidCbor("integer out of i64 range".into()))?); }
-                        crate::cbor::Value::Signed(n) => { field_report_id = Some(n); }
-                        _ => return Err(crate::cbor::CborError::InvalidCbor("expected integer".into())),
-                    }
+                    field_report_id = Some(decoder.i64()?);
                 }
                 b"createdAt" => {
                     field_created_at = Some(crate::syntax::DatetimeRef::try_from(decoder.text()?).map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?);
                 }
                 b"createdBy" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_created_by = Some(crate::syntax::Did::try_from(s).map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_created_by = Some(crate::syntax::Did::try_from(decoder.text()?).map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?);
                 }
                 b"actionEventId" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => { field_action_event_id = Some(i64::try_from(n).map_err(|_| crate::cbor::CborError::InvalidCbor("integer out of i64 range".into()))?); }
-                        crate::cbor::Value::Signed(n) => { field_action_event_id = Some(n); }
-                        _ => return Err(crate::cbor::CborError::InvalidCbor("expected integer".into())),
-                    }
+                    field_action_event_id = Some(decoder.i64()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into()))?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

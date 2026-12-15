@@ -118,7 +118,7 @@ impl<'de> serde::Deserialize<'de> for SpacePolicyPolicyUnion {
 
 impl SpacePolicyPolicyUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -151,57 +151,42 @@ impl SpacePolicyPolicyUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "com.atproto.personalspace.policy" | "com.atproto.personalspace.policy#main" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::com::atproto::PersonalspacePolicy::decode_cbor(&mut dec)?;
+                let inner = crate::api::com::atproto::PersonalspacePolicy::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(SpacePolicyPolicyUnion::PersonalspacePolicy(Box::new(inner)))
             }
             "com.atproto.memberspace.policy" | "com.atproto.memberspace.policy#main" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::com::atproto::MemberspacePolicy::decode_cbor(&mut dec)?;
+                let inner =
+                    crate::api::com::atproto::MemberspacePolicy::decode_cbor(probe.into_decoder())?;
                 Ok(SpacePolicyPolicyUnion::MemberspacePolicy(Box::new(inner)))
             }
             "com.atproto.managedspace.policy" | "com.atproto.managedspace.policy#main" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::com::atproto::ManagedspacePolicy::decode_cbor(&mut dec)?;
+                let inner = crate::api::com::atproto::ManagedspacePolicy::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(SpacePolicyPolicyUnion::ManagedspacePolicy(Box::new(inner)))
             }
-            _ => Ok(SpacePolicyPolicyUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(SpacePolicyPolicyUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl SpacePolicy {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(121);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -256,26 +241,30 @@ impl SpacePolicy {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x65\x24\x74\x79\x70\x65", |decoder| {
+            field_type = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x70\x6f\x6c\x69\x63\x79", |decoder| {
+            field_policy = Some(SpacePolicyPolicyUnion::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "$type" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_type = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"$type" => {
+                    field_type = Some(decoder.text()?.to_owned());
                 }
-                "policy" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_policy = Some(SpacePolicyPolicyUnion::decode_cbor(&mut dec)?);
+                b"policy" => {
+                    field_policy = Some(SpacePolicyPolicyUnion::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -386,10 +375,7 @@ impl<'a> SpacePolicyCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x66\x70\x6f\x6c\x69\x63\x79", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_policy = Some(SpacePolicyPolicyUnion::decode_cbor(&mut dec)?);
+            field_policy = Some(SpacePolicyPolicyUnion::decode_cbor(decoder)?);
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
@@ -398,17 +384,12 @@ impl<'a> SpacePolicyCborView<'a> {
                     field_type = Some(decoder.text()?);
                 }
                 b"policy" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_policy = Some(SpacePolicyPolicyUnion::decode_cbor(&mut dec)?);
+                    field_policy = Some(SpacePolicyPolicyUnion::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

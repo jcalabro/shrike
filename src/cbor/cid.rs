@@ -114,10 +114,25 @@ impl Hasher for FastHasher {
         self.state = (product as u64) ^ ((product >> 64) as u64);
     }
 
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.write_u64(u64::from(i));
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+
+    #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        for chunk in bytes.chunks(8) {
-            let mut word = [0; 8];
-            word[..chunk.len()].copy_from_slice(chunk);
+        let (chunks, tail) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            self.write_u64(u64::from_le_bytes(*chunk));
+        }
+        if !tail.is_empty() {
+            let mut word = [0u8; 8];
+            word[..tail.len()].copy_from_slice(tail);
             self.write_u64(u64::from_le_bytes(word));
         }
         // Otherwise "a" and "a\0" would fill the same words.
@@ -174,10 +189,16 @@ impl Cid {
         buf
     }
 
+    #[inline(always)]
+    pub(crate) const fn from_parts(codec: Codec, hash: [u8; 32]) -> Self {
+        Cid { codec, hash }
+    }
+
     /// Decode from binary CID bytes.
+    #[inline]
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, CborError> {
-        if let [0x01, codec @ (0x71 | 0x55), 0x12, 0x20, hash @ ..] = bytes
-            && let Ok(hash) = <[u8; 32]>::try_from(hash)
+        if let [0x01, codec @ (0x71 | 0x55), 0x12, 0x20, rest @ ..] = bytes
+            && let Ok(hash) = <[u8; 32]>::try_from(rest)
         {
             let codec = if *codec == 0x71 {
                 Codec::Drisl
@@ -186,23 +207,22 @@ impl Cid {
             };
             return Ok(Cid { codec, hash });
         }
+        Self::from_bytes_invalid(bytes)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn from_bytes_invalid(bytes: &[u8]) -> Result<Self, CborError> {
         if bytes.len() != 36 {
             return Err(CborError::InvalidCid("wrong length".into()));
         }
         if bytes[0] != 0x01 {
             return Err(CborError::InvalidCid("unsupported CID version".into()));
         }
-        let codec = match bytes[1] {
-            0x71 => Codec::Drisl,
-            0x55 => Codec::Raw,
-            _ => return Err(CborError::InvalidCid("unsupported codec".into())),
-        };
-        if bytes[2] != 0x12 || bytes[3] != 0x20 {
-            return Err(CborError::InvalidCid("unsupported hash".into()));
+        if !matches!(bytes[1], 0x71 | 0x55) {
+            return Err(CborError::InvalidCid("unsupported codec".into()));
         }
-        let mut hash = [0u8; 32];
-        hash.copy_from_slice(&bytes[4..]);
-        Ok(Cid { codec, hash })
+        Err(CborError::InvalidCid("unsupported hash".into()))
     }
 
     /// For CBOR tag 42: 0x00 prefix + binary CID
@@ -271,6 +291,15 @@ impl Cid {
             buf[58] = BASE32_LOWER_ENC[((last & 0x07) << 2) as usize];
         }
         buf
+    }
+
+    /// Convert directly to a 59-byte multibase `String` with a single exact-size
+    /// allocation, bypassing `std::fmt` formatting overhead.
+    #[cfg(feature = "api")]
+    #[inline]
+    pub(crate) fn to_multibase_string(self) -> String {
+        let buf = self.to_multibase();
+        std::str::from_utf8(&buf).unwrap_or_default().to_owned()
     }
 }
 
@@ -341,14 +370,29 @@ impl FromStr for Cid {
 
 impl Serialize for Cid {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_string())
+        let buf = self.to_multibase();
+        let s = std::str::from_utf8(&buf).map_err(serde::ser::Error::custom)?;
+        serializer.serialize_str(s)
     }
 }
 
 impl<'de> Deserialize<'de> for Cid {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        Cid::from_str(&s).map_err(serde::de::Error::custom)
+        struct CidVisitor;
+
+        impl serde::de::Visitor<'_> for CidVisitor {
+            type Value = Cid;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a CIDv1 multibase string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Cid::from_str(v).map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_str(CidVisitor)
     }
 }
 

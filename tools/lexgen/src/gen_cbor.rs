@@ -321,7 +321,7 @@ fn gen_borrowed_view(out: &mut String, name: &str, fields: &[CborField], nsid: O
         gen_view_decode_field(out, f, &clean);
         writeln!(out, "                }}").ok();
     }
-    writeln!(out, "                _ => {{\n                    let key = core::str::from_utf8(key).map_err(|_| crate::cbor::CborError::InvalidCbor(\"invalid UTF-8 in text string\".into()))?;\n                    let start = decoder.position();\n                    let _ = decoder.decode()?;\n                    extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));\n                }}\n            }}\n            Ok(())\n        }}) {{ result?; }}\n        drop(entries);\n        Ok(Self {{").ok();
+    writeln!(out, "                _ => {{\n                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;\n                    let start = decoder.position();\n                    decoder.skip_value()?;\n                    extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));\n                }}\n            }}\n            Ok(())\n        }}) {{ result?; }}\n        drop(entries);\n        Ok(Self {{").ok();
     for f in fields {
         let name = &f.rust_field;
         let clean = clean_field_name(name);
@@ -345,7 +345,11 @@ fn gen_borrowed_view(out: &mut String, name: &str, fields: &[CborField], nsid: O
 
 fn gen_view_decode_field(out: &mut String, f: &CborField, clean: &str) {
     if f.nullable {
-        writeln!(out, "                    if decoder.raw_input().get(decoder.position()) == Some(&0xf6) {{ let _ = decoder.decode()?; }} else {{").ok();
+        writeln!(
+            out,
+            "                    if !decoder.consume_null_checked()? {{"
+        )
+        .ok();
     }
     match &f.kind {
         FieldKind::Text => {
@@ -377,8 +381,7 @@ fn gen_view_decode_field(out: &mut String, f: &CborField, clean: &str) {
             .ok();
         }
         _ => {
-            writeln!(out, "                    let value = decoder.decode()?;").ok();
-            gen_decode_field(out, f, clean, "                    ");
+            gen_decode_field_streamed(out, f, clean, "                    ");
         }
     }
     if f.nullable {
@@ -434,7 +437,7 @@ pub fn gen_union_cbor(
         "    pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {{"
     )
     .ok();
-    writeln!(out, "        let mut buf = Vec::new();").ok();
+    writeln!(out, "        let mut buf = Vec::with_capacity(128);").ok();
     writeln!(out, "        self.encode_cbor(&mut buf)?;").ok();
     writeln!(out, "        Ok(buf)").ok();
     writeln!(out, "    }}").ok();
@@ -497,35 +500,8 @@ pub fn gen_union_cbor(
 
     // decode_cbor
     writeln!(out, "    pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {{").ok();
-    writeln!(
-        out,
-        "        // Save position, decode the value, look for $type key."
-    )
-    .ok();
-    writeln!(out, "        let start = decoder.position();").ok();
-    writeln!(out, "        let val = decoder.decode()?;").ok();
-    writeln!(out, "        let end = decoder.position();").ok();
-    writeln!(out, "        let raw = &decoder.raw_input()[start..end];").ok();
-    writeln!(out, "        let entries = match val {{").ok();
-    writeln!(
-        out,
-        "            crate::cbor::Value::Map(entries) => entries,"
-    )
-    .ok();
-    writeln!(out, "            _ => return Err(crate::cbor::CborError::InvalidCbor(\"expected map for union\".into())),").ok();
-    writeln!(out, "        }};").ok();
-    writeln!(out, "        let type_str = entries.iter()").ok();
-    writeln!(out, "            .find(|(k, _)| *k == \"$type\")").ok();
-    writeln!(out, "            .and_then(|(_, v)| match v {{").ok();
-    writeln!(
-        out,
-        "                crate::cbor::Value::Text(s) => Some(*s),"
-    )
-    .ok();
-    writeln!(out, "                _ => None,").ok();
-    writeln!(out, "            }})").ok();
-    writeln!(out, "            .unwrap_or_default();").ok();
-    writeln!(out, "        match type_str {{").ok();
+    writeln!(out, "        let probe = decoder.probe_union()?;").ok();
+    writeln!(out, "        match probe.type_str() {{").ok();
 
     for (i, v) in variant_names.iter().enumerate() {
         let type_id = &type_ids[i];
@@ -540,21 +516,24 @@ pub fn gen_union_cbor(
         }
         writeln!(
             out,
-            "                let mut dec = crate::cbor::Decoder::new(raw);"
-        )
-        .ok();
-        writeln!(
-            out,
-            "                let inner = {qualified}::decode_cbor(&mut dec)?;"
+            "                let inner = {qualified}::decode_cbor(probe.into_decoder())?;"
         )
         .ok();
         writeln!(out, "                Ok({type_name}::{v}(Box::new(inner)))").ok();
         writeln!(out, "            }}").ok();
     }
     if is_closed {
-        writeln!(out, "            other => Err(crate::cbor::CborError::InvalidCbor(format!(\"unknown type {{:?}} in closed union {type_name}\", other))),").ok();
+        writeln!(out, "            _ => {{").ok();
+        writeln!(out, "                let (other, _) = probe.finish_raw()?;").ok();
+        writeln!(out, "                Err(crate::cbor::CborError::InvalidCbor(format!(\"unknown type {{:?}} in closed union {type_name}\", other)))").ok();
+        writeln!(out, "            }}").ok();
     } else {
         writeln!(out, "            _ => {{").ok();
+        writeln!(
+            out,
+            "                let (type_str, raw) = probe.finish_raw()?;"
+        )
+        .ok();
         writeln!(
             out,
             "                Ok({type_name}::Unknown(crate::api::UnknownUnionVariant {{"
@@ -575,14 +554,42 @@ pub fn gen_union_cbor(
 
 // ─── to_cbor / encode_cbor ─────────────────────────────────────────
 
+fn estimated_cbor_capacity(fields: &[CborField]) -> usize {
+    let mut cap = 16usize;
+    let mut has_optional = false;
+    for f in fields.iter().filter(|f| !is_json_only(&f.kind)) {
+        if f.required || f.nullable {
+            let val_est = match &f.kind {
+                FieldKind::Bool | FieldKind::Integer => 3,
+                FieldKind::CidLink => 41,
+                FieldKind::Blob => 96,
+                FieldKind::Struct | FieldKind::Union => 64,
+                FieldKind::SyntaxText(ty) if ty == "crate::syntax::Tid" => 14,
+                FieldKind::SyntaxText(ty) if ty == "crate::syntax::Datetime" => 26,
+                FieldKind::SyntaxText(_) => 34,
+                FieldKind::Text => 28,
+                FieldKind::Bytes | FieldKind::Array { .. } | FieldKind::JsonValue => 16,
+            };
+            cap += 1 + f.json_name.len() + val_est;
+        } else {
+            has_optional = true;
+        }
+    }
+    if has_optional {
+        cap += 32;
+    }
+    cap
+}
+
 fn gen_to_cbor(out: &mut String, fields: &[CborField]) {
+    let est_cap = estimated_cbor_capacity(fields);
     // to_cbor: convenience wrapper
     writeln!(
         out,
         "    pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {{"
     )
     .ok();
-    writeln!(out, "        let mut buf = Vec::new();").ok();
+    writeln!(out, "        let mut buf = Vec::with_capacity({est_cap});").ok();
     writeln!(out, "        self.encode_cbor(&mut buf)?;").ok();
     writeln!(out, "        Ok(buf)").ok();
     writeln!(out, "    }}").ok();
@@ -850,74 +857,108 @@ fn gen_decode_struct_body(
 
     if streamed {
         writeln!(out, "        let mut entries = decoder.map_entries()?;").ok();
+        for f in &cbor_fields {
+            let mut encoded = Vec::new();
+            shrike::cbor::Encoder::new(&mut encoded)
+                .encode_text(&f.json_name)
+                .map_err(|_| ())
+                .ok();
+            let literal = encoded
+                .iter()
+                .map(|b| format!("\\x{b:02x}"))
+                .collect::<String>();
+            let clean_var = clean_field_name(&f.rust_field);
+            writeln!(
+                out,
+                "        entries.try_field(b\"{literal}\", |decoder| {{"
+            )
+            .ok();
+            if f.nullable {
+                writeln!(out, "            if !decoder.consume_null_checked()? {{").ok();
+                gen_decode_field_streamed(out, f, &clean_var, "                ");
+                writeln!(out, "            }}").ok();
+            } else {
+                gen_decode_field_streamed(out, f, &clean_var, "            ");
+            }
+            writeln!(out, "            Ok(())\n        }})?;").ok();
+        }
         writeln!(
             out,
-            "        while let Some(result) = entries.next_with(|key, decoder| {{"
+            "        while let Some(result) = entries.next_raw(|key, decoder| {{"
         )
         .ok();
-    } else {
-        writeln!(out, "        for (key, value) in entries {{").ok();
-    }
-    writeln!(out, "            match key {{").ok();
-
-    for f in &cbor_fields {
-        let key = &f.json_name;
-        let clean_var = clean_field_name(&f.rust_field);
-        writeln!(out, "                {key:?} => {{").ok();
-        if streamed && matches!(f.kind, FieldKind::Struct) && !f.nullable {
-            let ty = f
-                .rust_type
-                .strip_prefix("Option<")
-                .and_then(|ty| ty.strip_suffix('>'))
-                .unwrap_or(&f.rust_type);
-            writeln!(
-                out,
-                "                    field_{clean_var} = Some({ty}::decode_cbor(decoder)?);"
-            )
-            .ok();
+        writeln!(out, "            match key {{").ok();
+        for f in &cbor_fields {
+            let clean_var = clean_field_name(&f.rust_field);
+            writeln!(out, "                b{:?} => {{", f.json_name).ok();
+            if f.nullable {
+                writeln!(
+                    out,
+                    "                    if !decoder.consume_null_checked()? {{"
+                )
+                .ok();
+                gen_decode_field_streamed(out, f, &clean_var, "                        ");
+                writeln!(out, "                    }}").ok();
+            } else {
+                gen_decode_field_streamed(out, f, &clean_var, "                    ");
+            }
             writeln!(out, "                }}").ok();
-            continue;
         }
-        if streamed {
-            writeln!(out, "                    let value = decoder.decode()?;").ok();
-        }
-        if f.nullable {
-            // A nullable field carries either the value or CBOR null; null
-            // leaves the Option as None rather than erroring on type mismatch.
-            writeln!(
-                out,
-                "                    if !matches!(value, crate::cbor::Value::Null) {{"
-            )
-            .ok();
-            gen_decode_field(out, f, &clean_var, "                        ");
-            writeln!(out, "                    }}").ok();
-        } else {
-            gen_decode_field(out, f, &clean_var, "                    ");
-        }
+        writeln!(out, "                _ => {{").ok();
+        writeln!(
+            out,
+            "                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;"
+        )
+        .ok();
+        writeln!(out, "                    let start = decoder.position();").ok();
+        writeln!(out, "                    decoder.skip_value()?;").ok();
+        writeln!(
+            out,
+            "                    extra_cbor.push((key.to_owned(), decoder.raw_input()[start..decoder.position()].to_vec()));"
+        )
+        .ok();
         writeln!(out, "                }}").ok();
-    }
-
-    // Unknown keys go to extra_cbor.
-    writeln!(out, "                _ => {{").ok();
-    if streamed {
-        writeln!(out, "                    let value = decoder.decode()?;").ok();
-    }
-    writeln!(
-        out,
-        "                    let raw = crate::cbor::encode_value(&value)?;"
-    )
-    .ok();
-    writeln!(
-        out,
-        "                    extra_cbor.push((key.to_string(), raw));"
-    )
-    .ok();
-    writeln!(out, "                }}").ok();
-    writeln!(out, "            }}").ok();
-    if streamed {
+        writeln!(out, "            }}").ok();
         writeln!(out, "            Ok(())").ok();
         writeln!(out, "        }}) {{ result?; }}").ok();
     } else {
+        writeln!(out, "        for (key, value) in entries {{").ok();
+        writeln!(out, "            match key {{").ok();
+
+        for f in &cbor_fields {
+            let key = &f.json_name;
+            let clean_var = clean_field_name(&f.rust_field);
+            writeln!(out, "                {key:?} => {{").ok();
+            if f.nullable {
+                // A nullable field carries either the value or CBOR null; null
+                // leaves the Option as None rather than erroring on type mismatch.
+                writeln!(
+                    out,
+                    "                    if !matches!(value, crate::cbor::Value::Null) {{"
+                )
+                .ok();
+                gen_decode_field(out, f, &clean_var, "                        ");
+                writeln!(out, "                    }}").ok();
+            } else {
+                gen_decode_field(out, f, &clean_var, "                    ");
+            }
+            writeln!(out, "                }}").ok();
+        }
+
+        // Unknown keys go to extra_cbor.
+        writeln!(out, "                _ => {{").ok();
+        writeln!(
+            out,
+            "                    let raw = crate::cbor::encode_value(&value)?;"
+        )
+        .ok();
+        writeln!(
+            out,
+            "                    extra_cbor.push((key.to_string(), raw));"
+        )
+        .ok();
+        writeln!(out, "                }}").ok();
+        writeln!(out, "            }}").ok();
         writeln!(out, "        }}").ok();
     }
     out.push('\n');
@@ -989,6 +1030,12 @@ fn gen_encode_value(out: &mut String, kind: &FieldKind, access: &str, indent: &s
                 writeln!(
                     out,
                     "{indent}crate::cbor::Encoder::new(&mut *buf).encode_text({access}.as_str())?;"
+                )
+                .ok();
+            } else if ty == "crate::syntax::Tid" {
+                writeln!(
+                    out,
+                    "{indent}{{ buf.push(0x6d); buf.extend_from_slice(&{access}.to_ascii()); }}"
                 )
                 .ok();
             } else {
@@ -1071,6 +1118,12 @@ fn gen_encode_array_item(out: &mut String, kind: &FieldKind, access: &str, inden
                 writeln!(
                     out,
                     "{indent}crate::cbor::Encoder::new(&mut *buf).encode_text({access}.as_str())?;"
+                )
+                .ok();
+            } else if ty == "crate::syntax::Tid" {
+                writeln!(
+                    out,
+                    "{indent}{{ buf.push(0x6d); buf.extend_from_slice(&{access}.to_ascii()); }}"
                 )
                 .ok();
             } else {
@@ -1158,6 +1211,12 @@ fn gen_encode_value_vbuf(
                     "{indent}crate::cbor::Encoder::new(&mut vbuf).encode_text({access}.as_str())?;"
                 )
                 .ok();
+            } else if ty == "crate::syntax::Tid" {
+                writeln!(
+                    out,
+                    "{indent}{{ vbuf.push(0x6d); vbuf.extend_from_slice(&{access}.to_ascii()); }}"
+                )
+                .ok();
             } else {
                 writeln!(out, "{indent}{{ let __s = {access}.to_string(); crate::cbor::Encoder::new(&mut vbuf).encode_text(&__s)?; }}").ok();
             }
@@ -1239,6 +1298,12 @@ fn gen_encode_array_item_vbuf(out: &mut String, kind: &FieldKind, access: &str, 
                     "{indent}crate::cbor::Encoder::new(&mut vbuf).encode_text({access}.as_str())?;"
                 )
                 .ok();
+            } else if ty == "crate::syntax::Tid" {
+                writeln!(
+                    out,
+                    "{indent}{{ vbuf.push(0x6d); vbuf.extend_from_slice(&{access}.to_ascii()); }}"
+                )
+                .ok();
             } else {
                 writeln!(out, "{indent}{{ let __s = {access}.to_string(); crate::cbor::Encoder::new(&mut vbuf).encode_text(&__s)?; }}").ok();
             }
@@ -1282,6 +1347,163 @@ fn gen_encode_array_item_vbuf(out: &mut String, kind: &FieldKind, access: &str, 
 }
 
 // ─── Decoding helpers ──────────────────────────────────────────────
+
+fn gen_decode_field_streamed(out: &mut String, f: &CborField, clean_var: &str, indent: &str) {
+    let is_vec = f.rust_type.starts_with("Vec<");
+    if is_vec {
+        let inner_type = &f.rust_type[4..f.rust_type.len() - 1];
+        let (inner_kind, classified_inner_type) = match &f.kind {
+            FieldKind::Array { inner, inner_type } => (inner.as_ref(), inner_type.as_str()),
+            _ => return,
+        };
+        let elem_ty = if inner_type.is_empty() {
+            classified_inner_type
+        } else {
+            inner_type
+        };
+        writeln!(out, "{indent}let arr = decoder.array_len()?;").ok();
+        writeln!(out, "{indent}let len = arr.len;").ok();
+        writeln!(
+            out,
+            "{indent}field_{clean_var}.reserve(len.min(arr.decoder.remaining()));"
+        )
+        .ok();
+        writeln!(out, "{indent}for _ in 0..len {{").ok();
+        gen_decode_array_item_streamed(
+            out,
+            inner_kind,
+            &format!("field_{clean_var}"),
+            elem_ty,
+            "arr.decoder",
+            &format!("{indent}    "),
+        );
+        writeln!(out, "{indent}}}").ok();
+    } else if let FieldKind::Array { inner, inner_type } = &f.kind {
+        let array_type = f
+            .rust_type
+            .strip_prefix("Option<")
+            .and_then(|ty| ty.strip_suffix('>'))
+            .unwrap_or(&f.rust_type);
+        writeln!(out, "{indent}let arr = decoder.array_len()?;").ok();
+        writeln!(out, "{indent}let len = arr.len;").ok();
+        writeln!(
+            out,
+            "{indent}let mut decoded: {array_type} = Vec::with_capacity(len.min(arr.decoder.remaining()));"
+        )
+        .ok();
+        writeln!(out, "{indent}for _ in 0..len {{").ok();
+        gen_decode_array_item_streamed(
+            out,
+            inner,
+            "decoded",
+            inner_type,
+            "arr.decoder",
+            &format!("{indent}    "),
+        );
+        writeln!(out, "{indent}}}").ok();
+        writeln!(out, "{indent}field_{clean_var} = Some(decoded);").ok();
+    } else {
+        let inner_ty = f
+            .rust_type
+            .strip_prefix("Option<")
+            .and_then(|ty| ty.strip_suffix('>'))
+            .unwrap_or(&f.rust_type);
+        match &f.kind {
+            FieldKind::Text => {
+                writeln!(
+                    out,
+                    "{indent}field_{clean_var} = Some(decoder.text()?.to_owned());"
+                )
+                .ok();
+            }
+            FieldKind::SyntaxText(ty) => {
+                writeln!(
+                    out,
+                    "{indent}field_{clean_var} = Some({ty}::try_from(decoder.text()?).map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?);"
+                )
+                .ok();
+            }
+            FieldKind::Integer => {
+                writeln!(out, "{indent}field_{clean_var} = Some(decoder.i64()?);").ok();
+            }
+            FieldKind::Bool => {
+                writeln!(out, "{indent}field_{clean_var} = Some(decoder.bool()?);").ok();
+            }
+            FieldKind::Bytes => {
+                writeln!(
+                    out,
+                    "{indent}field_{clean_var} = Some(crate::api::Bytes(decoder.bytes()?.to_vec()));"
+                )
+                .ok();
+            }
+            FieldKind::CidLink => {
+                writeln!(
+                    out,
+                    "{indent}field_{clean_var} = Some(crate::api::CidLink {{ link: decoder.cid()?.to_multibase_string() }});"
+                )
+                .ok();
+            }
+            FieldKind::Struct | FieldKind::Blob | FieldKind::Union => {
+                writeln!(
+                    out,
+                    "{indent}field_{clean_var} = Some({inner_ty}::decode_cbor(decoder)?);"
+                )
+                .ok();
+            }
+            FieldKind::Array { .. } | FieldKind::JsonValue => {}
+        }
+    }
+}
+
+fn gen_decode_array_item_streamed(
+    out: &mut String,
+    kind: &FieldKind,
+    target: &str,
+    inner_type: &str,
+    dec: &str,
+    indent: &str,
+) {
+    match kind {
+        FieldKind::Text => {
+            writeln!(out, "{indent}{target}.push({dec}.text()?.to_owned());").ok();
+        }
+        FieldKind::SyntaxText(ty) => {
+            writeln!(
+                out,
+                "{indent}{target}.push({ty}::try_from({dec}.text()?).map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?);"
+            )
+            .ok();
+        }
+        FieldKind::Integer => {
+            writeln!(out, "{indent}{target}.push({dec}.i64()?);").ok();
+        }
+        FieldKind::Bool => {
+            writeln!(out, "{indent}{target}.push({dec}.bool()?);").ok();
+        }
+        FieldKind::Bytes => {
+            writeln!(
+                out,
+                "{indent}{target}.push(crate::api::Bytes({dec}.bytes()?.to_vec()));"
+            )
+            .ok();
+        }
+        FieldKind::CidLink => {
+            writeln!(
+                out,
+                "{indent}{target}.push(crate::api::CidLink {{ link: {dec}.cid()?.to_multibase_string() }});"
+            )
+            .ok();
+        }
+        FieldKind::Struct | FieldKind::Blob | FieldKind::Union => {
+            writeln!(
+                out,
+                "{indent}{target}.push({inner_type}::decode_cbor({dec})?);"
+            )
+            .ok();
+        }
+        FieldKind::Array { .. } | FieldKind::JsonValue => {}
+    }
+}
 
 fn gen_decode_field(out: &mut String, f: &CborField, clean_var: &str, indent: &str) {
     let is_vec = f.rust_type.starts_with("Vec<");
@@ -1672,10 +1894,9 @@ fn classify_ref(ctx: &GenContext<'_>, reference: &str, _rust_type: &str) -> Fiel
 }
 
 /// Returns true if the given syntax type has an `as_str()` method.
-/// Types backed by a `String` (not `u64` or enum) have `as_str()`.
-/// `Tid` (u64) and `AtIdentifier` (enum) do not — use `.to_string()` instead.
+/// Only `Tid` (`u64`) lacks `as_str()`, using stack `.to_ascii()` instead.
 fn syntax_has_as_str(ty: &str) -> bool {
-    !matches!(ty, "crate::syntax::Tid" | "crate::syntax::AtIdentifier")
+    ty != "crate::syntax::Tid"
 }
 
 /// Strip `r#` prefix from a Rust field name for use as a variable name.

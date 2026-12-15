@@ -63,7 +63,7 @@ pub struct ReportGetStatGroupDetailsReportTypeBreakdown {
 
 impl ReportGetStatGroupDetailsReportTypeBreakdown {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(52);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -124,44 +124,44 @@ impl ReportGetStatGroupDetailsReportTypeBreakdown {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x65\x73\x74\x61\x74\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_stats.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_stats.push(ReportGetStatGroupDetailsReportTypeStats::decode_cbor(
+                    arr.decoder,
+                )?);
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x74\x6f\x74\x61\x6c\x43\x6f\x75\x6e\x74", |decoder| {
+            field_total_count = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "stats" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_stats.push(
-                                ReportGetStatGroupDetailsReportTypeStats::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"stats" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_stats.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_stats.push(ReportGetStatGroupDetailsReportTypeStats::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
-                "totalCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_total_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_total_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"totalCount" => {
+                    field_total_count = Some(decoder.i64()?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -284,77 +284,39 @@ impl<'a> ReportGetStatGroupDetailsReportTypeBreakdownCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x65\x73\x74\x61\x74\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_stats.push(ReportGetStatGroupDetailsReportTypeStats::from_cbor_value(
-                        item,
-                    )?);
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_stats.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_stats.push(ReportGetStatGroupDetailsReportTypeStats::decode_cbor(
+                    arr.decoder,
+                )?);
             }
             Ok(())
         })?;
         entries.try_field(b"\x6a\x74\x6f\x74\x61\x6c\x43\x6f\x75\x6e\x74", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_total_count = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_total_count = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_total_count = Some(decoder.i64()?);
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"stats" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_stats.push(
-                                ReportGetStatGroupDetailsReportTypeStats::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_stats.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_stats.push(ReportGetStatGroupDetailsReportTypeStats::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
                 b"totalCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_total_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_total_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_total_count = Some(decoder.i64()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -392,7 +354,7 @@ pub struct ReportGetStatGroupDetailsReportTypeStats {
 
 impl ReportGetStatGroupDetailsReportTypeStats {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(71);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -447,40 +409,33 @@ impl ReportGetStatGroupDetailsReportTypeStats {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x6a\x72\x65\x70\x6f\x72\x74\x54\x79\x70\x65", |decoder| {
+            field_report_type = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6c\x69\x6e\x62\x6f\x75\x6e\x64\x43\x6f\x75\x6e\x74",
+            |decoder| {
+                field_inbound_count = Some(decoder.i64()?);
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "reportType" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_report_type = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"reportType" => {
+                    field_report_type = Some(decoder.text()?.to_owned());
                 }
-                "inboundCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_inbound_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_inbound_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"inboundCount" => {
+                    field_inbound_count = Some(decoder.i64()?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -609,22 +564,7 @@ impl<'a> ReportGetStatGroupDetailsReportTypeStatsCborView<'a> {
         entries.try_field(
             b"\x6c\x69\x6e\x62\x6f\x75\x6e\x64\x43\x6f\x75\x6e\x74",
             |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_inbound_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_inbound_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
+                field_inbound_count = Some(decoder.i64()?);
                 Ok(())
             },
         )?;
@@ -634,31 +574,12 @@ impl<'a> ReportGetStatGroupDetailsReportTypeStatsCborView<'a> {
                     field_report_type = Some(decoder.text()?);
                 }
                 b"inboundCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_inbound_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_inbound_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_inbound_count = Some(decoder.i64()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

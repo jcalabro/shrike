@@ -104,7 +104,7 @@ impl<'de> serde::Deserialize<'de> for LabelerGetServicesOutputViewsUnion {
 
 impl LabelerGetServicesOutputViewsUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -140,52 +140,36 @@ impl LabelerGetServicesOutputViewsUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "app.bsky.labeler.defs#labelerView" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::app::bsky::LabelerDefsLabelerView::decode_cbor(&mut dec)?;
+                let inner = crate::api::app::bsky::LabelerDefsLabelerView::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(LabelerGetServicesOutputViewsUnion::LabelerDefsLabelerView(
                     Box::new(inner),
                 ))
             }
             "app.bsky.labeler.defs#labelerViewDetailed" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::app::bsky::LabelerDefsLabelerViewDetailed::decode_cbor(&mut dec)?;
+                let inner = crate::api::app::bsky::LabelerDefsLabelerViewDetailed::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     LabelerGetServicesOutputViewsUnion::LabelerDefsLabelerViewDetailed(Box::new(
                         inner,
                     )),
                 )
             }
-            _ => Ok(LabelerGetServicesOutputViewsUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(LabelerGetServicesOutputViewsUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }

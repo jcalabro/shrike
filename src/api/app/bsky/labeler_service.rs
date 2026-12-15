@@ -97,7 +97,7 @@ impl<'de> serde::Deserialize<'de> for LabelerServiceLabelsUnion {
 
 impl LabelerServiceLabelsUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -128,49 +128,33 @@ impl LabelerServiceLabelsUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "com.atproto.label.defs#selfLabels" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::com::atproto::LabelDefsSelfLabels::decode_cbor(&mut dec)?;
+                let inner = crate::api::com::atproto::LabelDefsSelfLabels::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(LabelerServiceLabelsUnion::LabelDefsSelfLabels(Box::new(
                     inner,
                 )))
             }
-            _ => Ok(LabelerServiceLabelsUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(LabelerServiceLabelsUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl LabelerService {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(191);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -315,94 +299,119 @@ impl LabelerService {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x65\x24\x74\x79\x70\x65", |decoder| {
+            field_type = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
+            field_labels = Some(LabelerServiceLabelsUnion::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x68\x70\x6f\x6c\x69\x63\x69\x65\x73", |decoder| {
+            field_policies =
+                Some(crate::api::app::bsky::LabelerDefsLabelerPolicies::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x63\x72\x65\x61\x74\x65\x64\x41\x74", |decoder| {
+            field_created_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x72\x65\x61\x73\x6f\x6e\x54\x79\x70\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_reason_types.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_reason_types.push(arr.decoder.text()?.to_owned());
+                }
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6c\x73\x75\x62\x6a\x65\x63\x74\x54\x79\x70\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_subject_types.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_subject_types.push(arr.decoder.text()?.to_owned());
+                }
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x72\x73\x75\x62\x6a\x65\x63\x74\x43\x6f\x6c\x6c\x65\x63\x74\x69\x6f\x6e\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_subject_collections.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_subject_collections.push(
+                        crate::syntax::Nsid::try_from(arr.decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "$type" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_type = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"$type" => {
+                    field_type = Some(decoder.text()?.to_owned());
                 }
-                "labels" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_labels = Some(LabelerServiceLabelsUnion::decode_cbor(&mut dec)?);
+                b"labels" => {
+                    field_labels = Some(LabelerServiceLabelsUnion::decode_cbor(decoder)?);
                 }
-                "policies" => {
+                b"policies" => {
                     field_policies = Some(
                         crate::api::app::bsky::LabelerDefsLabelerPolicies::decode_cbor(decoder)?,
                     );
                 }
-                "createdAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_created_at = Some(
-                            crate::syntax::Datetime::try_from(s)
+                b"createdAt" => {
+                    field_created_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                }
+                b"reasonTypes" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_reason_types.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_reason_types.push(arr.decoder.text()?.to_owned());
+                    }
+                }
+                b"subjectTypes" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_subject_types.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_subject_types.push(arr.decoder.text()?.to_owned());
+                    }
+                }
+                b"subjectCollections" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_subject_collections.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_subject_collections.push(
+                            crate::syntax::Nsid::try_from(arr.decoder.text()?)
                                 .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
                         );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "reasonTypes" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_reason_types.push(s.to_string());
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor(
-                                    "expected text in array".into(),
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "subjectTypes" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_subject_types.push(s.to_string());
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor(
-                                    "expected text in array".into(),
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "subjectCollections" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_subject_collections.push(
-                                    crate::syntax::Nsid::try_from(s).map_err(|e| {
-                                        crate::cbor::CborError::InvalidCbor(e.to_string())
-                                    })?,
-                                );
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor(
-                                    "expected text in array".into(),
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -617,10 +626,7 @@ impl<'a> LabelerServiceCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_labels = Some(LabelerServiceLabelsUnion::decode_cbor(&mut dec)?);
+            field_labels = Some(LabelerServiceLabelsUnion::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(b"\x68\x70\x6f\x6c\x69\x63\x69\x65\x73", |decoder| {
@@ -639,19 +645,11 @@ impl<'a> LabelerServiceCborView<'a> {
         entries.try_field(
             b"\x6b\x72\x65\x61\x73\x6f\x6e\x54\x79\x70\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        if let crate::cbor::Value::Text(s) = item {
-                            field_reason_types.push(s.to_string());
-                        } else {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected text in array".into(),
-                            ));
-                        }
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_reason_types.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_reason_types.push(arr.decoder.text()?.to_owned());
                 }
                 Ok(())
             },
@@ -659,19 +657,11 @@ impl<'a> LabelerServiceCborView<'a> {
         entries.try_field(
             b"\x6c\x73\x75\x62\x6a\x65\x63\x74\x54\x79\x70\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        if let crate::cbor::Value::Text(s) = item {
-                            field_subject_types.push(s.to_string());
-                        } else {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected text in array".into(),
-                            ));
-                        }
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_subject_types.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_subject_types.push(arr.decoder.text()?.to_owned());
                 }
                 Ok(())
             },
@@ -679,23 +669,14 @@ impl<'a> LabelerServiceCborView<'a> {
         entries.try_field(
             b"\x72\x73\x75\x62\x6a\x65\x63\x74\x43\x6f\x6c\x6c\x65\x63\x74\x69\x6f\x6e\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        if let crate::cbor::Value::Text(s) = item {
-                            field_subject_collections.push(
-                                crate::syntax::Nsid::try_from(s).map_err(|e| {
-                                    crate::cbor::CborError::InvalidCbor(e.to_string())
-                                })?,
-                            );
-                        } else {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected text in array".into(),
-                            ));
-                        }
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_subject_collections.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_subject_collections.push(
+                        crate::syntax::Nsid::try_from(arr.decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 Ok(())
             },
@@ -706,10 +687,7 @@ impl<'a> LabelerServiceCborView<'a> {
                     field_type = Some(decoder.text()?);
                 }
                 b"labels" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_labels = Some(LabelerServiceLabelsUnion::decode_cbor(&mut dec)?);
+                    field_labels = Some(LabelerServiceLabelsUnion::decode_cbor(decoder)?);
                 }
                 b"policies" => {
                     field_policies = Some(
@@ -725,63 +703,36 @@ impl<'a> LabelerServiceCborView<'a> {
                     );
                 }
                 b"reasonTypes" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_reason_types.push(s.to_string());
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor(
-                                    "expected text in array".into(),
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_reason_types.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_reason_types.push(arr.decoder.text()?.to_owned());
                     }
                 }
                 b"subjectTypes" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_subject_types.push(s.to_string());
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor(
-                                    "expected text in array".into(),
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_subject_types.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_subject_types.push(arr.decoder.text()?.to_owned());
                     }
                 }
                 b"subjectCollections" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            if let crate::cbor::Value::Text(s) = item {
-                                field_subject_collections.push(
-                                    crate::syntax::Nsid::try_from(s).map_err(|e| {
-                                        crate::cbor::CborError::InvalidCbor(e.to_string())
-                                    })?,
-                                );
-                            } else {
-                                return Err(crate::cbor::CborError::InvalidCbor(
-                                    "expected text in array".into(),
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_subject_collections.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_subject_collections.push(
+                            crate::syntax::Nsid::try_from(arr.decoder.text()?)
+                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

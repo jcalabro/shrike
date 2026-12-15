@@ -91,7 +91,7 @@ impl<'de> serde::Deserialize<'de> for TempCheckHandleAvailabilityOutputResultUni
 
 impl TempCheckHandleAvailabilityOutputResultUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -121,45 +121,29 @@ impl TempCheckHandleAvailabilityOutputResultUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "com.atproto.temp.checkHandleAvailability#resultAvailable" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = TempCheckHandleAvailabilityResultAvailable::decode_cbor(&mut dec)?;
+                let inner =
+                    TempCheckHandleAvailabilityResultAvailable::decode_cbor(probe.into_decoder())?;
                 Ok(TempCheckHandleAvailabilityOutputResultUnion::TempCheckHandleAvailabilityResultAvailable(Box::new(inner)))
             }
             "com.atproto.temp.checkHandleAvailability#resultUnavailable" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = TempCheckHandleAvailabilityResultUnavailable::decode_cbor(&mut dec)?;
+                let inner = TempCheckHandleAvailabilityResultUnavailable::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(TempCheckHandleAvailabilityOutputResultUnion::TempCheckHandleAvailabilityResultUnavailable(Box::new(inner)))
             }
-            _ => Ok(TempCheckHandleAvailabilityOutputResultUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(TempCheckHandleAvailabilityOutputResultUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
@@ -188,7 +172,7 @@ pub struct TempCheckHandleAvailabilityResultAvailable {
 
 impl TempCheckHandleAvailabilityResultAvailable {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(16);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -227,12 +211,16 @@ impl TempCheckHandleAvailabilityResultAvailable {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -315,11 +303,9 @@ impl<'a> TempCheckHandleAvailabilityResultAvailableCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -352,7 +338,7 @@ pub struct TempCheckHandleAvailabilityResultUnavailable {
 
 impl TempCheckHandleAvailabilityResultUnavailable {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(44);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -407,24 +393,40 @@ impl TempCheckHandleAvailabilityResultUnavailable {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(
+            b"\x6b\x73\x75\x67\x67\x65\x73\x74\x69\x6f\x6e\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_suggestions.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_suggestions.push(TempCheckHandleAvailabilitySuggestion::decode_cbor(
+                        arr.decoder,
+                    )?);
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "suggestions" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_suggestions.push(
-                                TempCheckHandleAvailabilitySuggestion::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"suggestions" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_suggestions.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_suggestions.push(TempCheckHandleAvailabilitySuggestion::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -524,15 +526,13 @@ impl<'a> TempCheckHandleAvailabilityResultUnavailableCborView<'a> {
         entries.try_field(
             b"\x6b\x73\x75\x67\x67\x65\x73\x74\x69\x6f\x6e\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_suggestions.push(
-                            TempCheckHandleAvailabilitySuggestion::from_cbor_value(item)?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_suggestions.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_suggestions.push(TempCheckHandleAvailabilitySuggestion::decode_cbor(
+                        arr.decoder,
+                    )?);
                 }
                 Ok(())
             },
@@ -540,23 +540,19 @@ impl<'a> TempCheckHandleAvailabilityResultUnavailableCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"suggestions" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_suggestions.push(
-                                TempCheckHandleAvailabilitySuggestion::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_suggestions.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_suggestions.push(TempCheckHandleAvailabilitySuggestion::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -590,7 +586,7 @@ pub struct TempCheckHandleAvailabilitySuggestion {
 
 impl TempCheckHandleAvailabilitySuggestion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(92);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -645,31 +641,36 @@ impl TempCheckHandleAvailabilitySuggestion {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x66\x68\x61\x6e\x64\x6c\x65", |decoder| {
+            field_handle = Some(
+                crate::syntax::Handle::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6d\x65\x74\x68\x6f\x64", |decoder| {
+            field_method = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "handle" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_handle = Some(
-                            crate::syntax::Handle::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"handle" => {
+                    field_handle = Some(
+                        crate::syntax::Handle::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "method" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_method = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"method" => {
+                    field_method = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -787,15 +788,10 @@ impl<'a> TempCheckHandleAvailabilitySuggestionCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x66\x68\x61\x6e\x64\x6c\x65", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Text(s) = value {
-                field_handle = Some(
-                    crate::syntax::Handle::try_from(s)
-                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                );
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-            }
+            field_handle = Some(
+                crate::syntax::Handle::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
             Ok(())
         })?;
         entries.try_field(b"\x66\x6d\x65\x74\x68\x6f\x64", |decoder| {
@@ -805,25 +801,18 @@ impl<'a> TempCheckHandleAvailabilitySuggestionCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"handle" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_handle = Some(
-                            crate::syntax::Handle::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                    field_handle = Some(
+                        crate::syntax::Handle::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
                 b"method" => {
                     field_method = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

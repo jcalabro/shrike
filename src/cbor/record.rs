@@ -4,7 +4,7 @@
 //! map conforming to the ATProto data model (no floats, sorted text keys,
 //! minimal integer encodings, valid CIDv1 links, no trailing bytes).
 
-use crate::cbor::decode::{MAX_DEPTH, utf8};
+use crate::cbor::decode::DecodeErr;
 use crate::cbor::{CborError, Decoder};
 
 /// Validate that `data` is a canonical DRISL CBOR encoding of an ATProto record
@@ -22,111 +22,12 @@ pub fn validate_atproto_record(data: &[u8]) -> Result<(), CborError> {
         ));
     }
     let mut dec = Decoder::new(data);
-    validate_item(&mut dec, 0)?;
+    dec.skip_fast::<false>(0)
+        .map_err(DecodeErr::into_cbor_error)?;
     if !dec.is_empty() {
         return Err(CborError::InvalidCbor("trailing data after record".into()));
     }
     Ok(())
-}
-
-fn validate_item(dec: &mut Decoder<'_>, depth: usize) -> Result<(), CborError> {
-    if depth >= MAX_DEPTH {
-        return Err(CborError::InvalidCbor(
-            "maximum nesting depth exceeded".into(),
-        ));
-    }
-    let initial_byte = dec.read_byte()?;
-    let major = initial_byte >> 5;
-    let additional = initial_byte & 0x1f;
-
-    match major {
-        0 => {
-            let n = dec.read_argument(additional)?;
-            if n > i64::MAX as u64 {
-                return Err(CborError::InvalidCbor(
-                    "unsigned integer exceeds i64 range".into(),
-                ));
-            }
-            Ok(())
-        }
-        1 => {
-            let n = dec.read_argument(additional)?;
-            if n > i64::MAX as u64 {
-                return Err(CborError::InvalidCbor(
-                    "negative integer too large for i64".into(),
-                ));
-            }
-            Ok(())
-        }
-        2 => {
-            dec.read_string(additional)?;
-            Ok(())
-        }
-        3 => {
-            let bytes = dec.read_string(additional)?;
-            utf8(bytes)?;
-            Ok(())
-        }
-        4 => {
-            let len = dec.collection_len(additional, "array length exceeds maximum")?;
-            let next_depth = depth + 1;
-            for _ in 0..len {
-                validate_item(dec, next_depth)?;
-            }
-            Ok(())
-        }
-        5 => {
-            let len = dec.collection_len(additional, "map length exceeds maximum")?;
-            let next_depth = depth + 1;
-            let mut prev_key: &[u8] = &[];
-            for _ in 0..len {
-                let _key = dec.read_map_key_utf8(&mut prev_key)?;
-                validate_item(dec, next_depth)?;
-            }
-            Ok(())
-        }
-        6 => {
-            let tag_num = dec.read_argument(additional)?;
-            if tag_num != 42 {
-                return Err(CborError::InvalidCbor(format!(
-                    "unsupported CBOR tag: {tag_num} (only tag 42 is allowed)"
-                )));
-            }
-            dec.read_tag42_body()?;
-            Ok(())
-        }
-        7 => match additional {
-            20..=22 => Ok(()),
-            25 => Err(CborError::InvalidCbor(
-                "half-precision floats not allowed in DRISL".into(),
-            )),
-            26 => Err(CborError::InvalidCbor(
-                "single-precision floats not allowed in DRISL".into(),
-            )),
-            27 => {
-                let bytes = dec.read_fixed::<8>()?;
-                let val = f64::from_bits(u64::from_be_bytes(bytes));
-                if val.is_nan() {
-                    return Err(CborError::InvalidCbor("NaN not allowed in DRISL".into()));
-                }
-                if val.is_infinite() {
-                    return Err(CborError::InvalidCbor(
-                        "Infinity not allowed in DRISL".into(),
-                    ));
-                }
-                Err(CborError::DataModel(
-                    "floats are not allowed in ATProto records".into(),
-                ))
-            }
-            31 => Err(CborError::InvalidCbor(
-                "indefinite length not allowed in DRISL".into(),
-            )),
-            _ => Err(CborError::InvalidCbor(format!(
-                "unsupported simple value: {additional}"
-            ))),
-        },
-        _ => Err(CborError::InvalidCbor("invalid major type".into())),
-    }
 }
 
 #[cfg(test)]

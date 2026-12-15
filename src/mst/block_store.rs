@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::hash::BuildHasher;
 
 use crate::cbor::Cid;
+use crate::cbor::cid::CidMap;
 
 use crate::mst::MstError;
 
@@ -65,14 +66,14 @@ impl BlockSource for NoBlocks {
 /// a shared reference (required by the `BlockStore` trait which takes `&self`).
 /// Suitable for testing and short-lived repositories.
 pub struct MemBlockStore {
-    blocks: RefCell<HashMap<Cid, Vec<u8>>>,
+    blocks: RefCell<CidMap<Vec<u8>>>,
 }
 
 impl MemBlockStore {
     /// Create an empty in-memory block store.
     pub fn new() -> Self {
         MemBlockStore {
-            blocks: RefCell::new(HashMap::new()),
+            blocks: RefCell::new(CidMap::default()),
         }
     }
 }

@@ -2,7 +2,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Serialize, Serializer};
 
 use crate::syntax::SyntaxError;
 
@@ -72,19 +72,47 @@ impl Tid {
     }
 
     /// Return the raw 64-bit representation.
+    #[inline]
     pub fn as_u64(self) -> u64 {
         self.0
     }
+
+    /// Encode this TID as 13 base32-sort ASCII bytes on the stack.
+    #[inline]
+    pub(crate) fn to_ascii(self) -> [u8; 13] {
+        let v = self.0;
+        [
+            ALPHABET[((v >> 60) & 0x1F) as usize],
+            ALPHABET[((v >> 55) & 0x1F) as usize],
+            ALPHABET[((v >> 50) & 0x1F) as usize],
+            ALPHABET[((v >> 45) & 0x1F) as usize],
+            ALPHABET[((v >> 40) & 0x1F) as usize],
+            ALPHABET[((v >> 35) & 0x1F) as usize],
+            ALPHABET[((v >> 30) & 0x1F) as usize],
+            ALPHABET[((v >> 25) & 0x1F) as usize],
+            ALPHABET[((v >> 20) & 0x1F) as usize],
+            ALPHABET[((v >> 15) & 0x1F) as usize],
+            ALPHABET[((v >> 10) & 0x1F) as usize],
+            ALPHABET[((v >> 5) & 0x1F) as usize],
+            ALPHABET[(v & 0x1F) as usize],
+        ]
+    }
 }
+
+/// Base32-sort decode LUT: maps ASCII byte -> 0..=31, or 0xFF if invalid.
+const TID_DEC: [u8; 256] = {
+    let mut t = [0xFFu8; 256];
+    let mut i = 0usize;
+    while i < 32 {
+        t[ALPHABET[i] as usize] = i as u8;
+        i += 1;
+    }
+    t
+};
 
 impl fmt::Display for Tid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut v = self.0;
-        let mut buf = [0u8; 13];
-        for i in (0..13).rev() {
-            buf[i] = ALPHABET[(v & 0x1F) as usize];
-            v >>= 5;
-        }
+        let buf = self.to_ascii();
         // ALPHABET contains only ASCII bytes [2-7a-z], so buf is always valid UTF-8.
         let s = std::str::from_utf8(&buf).map_err(|_| fmt::Error)?;
         f.write_str(s)
@@ -94,41 +122,63 @@ impl fmt::Display for Tid {
 impl TryFrom<&str> for Tid {
     type Error = SyntaxError;
 
+    #[inline]
     fn try_from(raw: &str) -> Result<Self, Self::Error> {
-        let err = |msg: &str| SyntaxError::InvalidTid(format!("{raw:?}: {msg}"));
-
-        if raw.len() != 13 {
-            return Err(err("must be exactly 13 characters"));
-        }
-
-        let bytes = raw.as_bytes();
-
-        // First character must be in [234567abcdefghij] — the half of the alphabet
-        // where bit 4 of the 5-bit value is clear (value 0–15), which keeps the
-        // high bit of the u64 clear.
-        if !is_tid_first_char(bytes[0]) {
-            return Err(err("invalid first character (high bit would be set)"));
-        }
-
-        for &b in &bytes[1..] {
-            if !is_tid_char(b) {
-                return Err(err("invalid character"));
+        if let Ok(arr) = <&[u8; 13]>::try_from(raw.as_bytes()) {
+            let d0 = TID_DEC[arr[0] as usize];
+            let d1 = TID_DEC[arr[1] as usize];
+            let d2 = TID_DEC[arr[2] as usize];
+            let d3 = TID_DEC[arr[3] as usize];
+            let d4 = TID_DEC[arr[4] as usize];
+            let d5 = TID_DEC[arr[5] as usize];
+            let d6 = TID_DEC[arr[6] as usize];
+            let d7 = TID_DEC[arr[7] as usize];
+            let d8 = TID_DEC[arr[8] as usize];
+            let d9 = TID_DEC[arr[9] as usize];
+            let d10 = TID_DEC[arr[10] as usize];
+            let d11 = TID_DEC[arr[11] as usize];
+            let d12 = TID_DEC[arr[12] as usize];
+            // d0 must be < 16 (keeps bit 63 clear); d1..=d12 must be < 32.
+            let invalid = (d0 << 1) | d1 | d2 | d3 | d4 | d5 | d6 | d7 | d8 | d9 | d10 | d11 | d12;
+            if invalid < 32 {
+                let v = (u64::from(d0) << 60)
+                    | (u64::from(d1) << 55)
+                    | (u64::from(d2) << 50)
+                    | (u64::from(d3) << 45)
+                    | (u64::from(d4) << 40)
+                    | (u64::from(d5) << 35)
+                    | (u64::from(d6) << 30)
+                    | (u64::from(d7) << 25)
+                    | (u64::from(d8) << 20)
+                    | (u64::from(d9) << 15)
+                    | (u64::from(d10) << 10)
+                    | (u64::from(d11) << 5)
+                    | u64::from(d12);
+                return Ok(Tid(v));
             }
         }
-
-        // Decode the 13 × 5-bit groups into a u64.
-        let mut v: u64 = 0;
-        for &b in bytes {
-            v = (v << 5) | u64::from(base32_decode(b));
-        }
-
-        Ok(Tid(v))
+        Err(tid_invalid(raw))
     }
+}
+
+#[cold]
+#[inline(never)]
+fn tid_invalid(raw: &str) -> SyntaxError {
+    let err = |msg: &str| SyntaxError::InvalidTid(format!("{raw:?}: {msg}"));
+    if raw.len() != 13 {
+        return err("must be exactly 13 characters");
+    }
+    let bytes = raw.as_bytes();
+    if TID_DEC[bytes[0] as usize] >= 16 {
+        return err("invalid first character (high bit would be set)");
+    }
+    err("invalid character")
 }
 
 impl FromStr for Tid {
     type Err = SyntaxError;
 
+    #[inline]
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Tid::try_from(s)
     }
@@ -136,45 +186,13 @@ impl FromStr for Tid {
 
 impl Serialize for Tid {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_string())
+        let buf = self.to_ascii();
+        let s = std::str::from_utf8(&buf).map_err(serde::ser::Error::custom)?;
+        serializer.serialize_str(s)
     }
 }
 
-impl<'de> Deserialize<'de> for Tid {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        Tid::try_from(s.as_str()).map_err(serde::de::Error::custom)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Character helpers
-// ---------------------------------------------------------------------------
-
-/// Valid first character: [234567abcdefghij] — values 0–15 in the alphabet,
-/// which keeps bit 63 of the decoded u64 clear.
-#[inline]
-fn is_tid_first_char(c: u8) -> bool {
-    (b'2'..=b'7').contains(&c) || (b'a'..=b'j').contains(&c)
-}
-
-/// Any base32-sort character: [234567a-z].
-#[inline]
-fn is_tid_char(c: u8) -> bool {
-    (b'2'..=b'7').contains(&c) || c.is_ascii_lowercase()
-}
-
-/// Decode a single base32-sort character to its 5-bit value.
-///
-/// Caller must ensure `c` is a valid base32-sort character.
-#[inline]
-fn base32_decode(c: u8) -> u8 {
-    if (b'2'..=b'7').contains(&c) {
-        c - b'2'
-    } else {
-        c - b'a' + 6
-    }
-}
+super::impl_str_deserialize!(Tid, "a 13-character base32-sort TID");
 
 // ---------------------------------------------------------------------------
 // TidClock

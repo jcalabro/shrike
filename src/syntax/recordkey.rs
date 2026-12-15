@@ -2,10 +2,10 @@ use std::borrow::Borrow;
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Serialize, Serializer};
 
 use super::small_string::SmallString;
-use crate::syntax::SyntaxError;
+use crate::syntax::{CC_RECORD_KEY, CHAR_LUT, SyntaxError};
 
 /// A validated AT Protocol record key.
 ///
@@ -43,32 +43,45 @@ impl Borrow<str> for RecordKey {
 }
 
 impl RecordKey {
-    pub(crate) fn validate(raw: &str) -> Result<(), SyntaxError> {
-        let err = |msg: &str| SyntaxError::InvalidRecordKey(format!("{raw:?}: {msg}"));
+    #[inline]
+    pub(crate) fn check_bytes(b: &[u8]) -> bool {
+        if b.is_empty() || b.len() > 512 || b == b"." || b == b".." {
+            return false;
+        }
+        b.iter().fold(true, |valid, &c| {
+            valid & ((CHAR_LUT[c as usize] & CC_RECORD_KEY) != 0)
+        })
+    }
 
+    #[inline]
+    pub(crate) fn validate(raw: &str) -> Result<(), SyntaxError> {
+        if Self::check_bytes(raw.as_bytes()) {
+            return Ok(());
+        }
+        Err(Self::validate_slow(raw))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn validate_slow(raw: &str) -> SyntaxError {
+        let err = |msg: &str| SyntaxError::InvalidRecordKey(format!("{raw:?}: {msg}"));
         if raw.is_empty() {
-            return Err(err("empty"));
+            return err("empty");
         }
         if raw.len() > 512 {
-            return Err(err("too long"));
+            return err("too long");
         }
         if raw == "." || raw == ".." {
-            return Err(err("disallowed value"));
+            return err("disallowed value");
         }
-        if !raw
-            .bytes()
-            .fold(true, |valid, b| valid & is_record_key_char(b))
-        {
-            return Err(err("invalid character"));
-        }
-
-        Ok(())
+        err("invalid character")
     }
 }
 
 impl TryFrom<&str> for RecordKey {
     type Error = SyntaxError;
 
+    #[inline]
     fn try_from(raw: &str) -> Result<Self, Self::Error> {
         Self::validate(raw)?;
         Ok(RecordKey(SmallString::from(raw)))
@@ -78,6 +91,7 @@ impl TryFrom<&str> for RecordKey {
 impl FromStr for RecordKey {
     type Err = SyntaxError;
 
+    #[inline]
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         RecordKey::try_from(s)
     }
@@ -89,21 +103,7 @@ impl Serialize for RecordKey {
     }
 }
 
-impl<'de> Deserialize<'de> for RecordKey {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        RecordKey::try_from(s.as_str()).map_err(serde::de::Error::custom)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Character helpers
-// ---------------------------------------------------------------------------
-
-#[inline]
-fn is_record_key_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'~' || b == b'.' || b == b':' || b == b'-'
-}
+super::impl_str_deserialize!(RecordKey, "an AT Protocol record key");
 
 // ---------------------------------------------------------------------------
 // Tests

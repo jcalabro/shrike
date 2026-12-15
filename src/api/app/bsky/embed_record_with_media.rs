@@ -129,7 +129,7 @@ impl<'de> serde::Deserialize<'de> for EmbedRecordWithMediaMediaUnion {
 
 impl EmbedRecordWithMediaMediaUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -163,66 +163,46 @@ impl EmbedRecordWithMediaMediaUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "app.bsky.embed.images" | "app.bsky.embed.images#main" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::app::bsky::EmbedImages::decode_cbor(&mut dec)?;
+                let inner = crate::api::app::bsky::EmbedImages::decode_cbor(probe.into_decoder())?;
                 Ok(EmbedRecordWithMediaMediaUnion::EmbedImages(Box::new(inner)))
             }
             "app.bsky.embed.video" | "app.bsky.embed.video#main" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::app::bsky::EmbedVideo::decode_cbor(&mut dec)?;
+                let inner = crate::api::app::bsky::EmbedVideo::decode_cbor(probe.into_decoder())?;
                 Ok(EmbedRecordWithMediaMediaUnion::EmbedVideo(Box::new(inner)))
             }
             "app.bsky.embed.gallery" | "app.bsky.embed.gallery#main" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::app::bsky::EmbedGallery::decode_cbor(&mut dec)?;
+                let inner = crate::api::app::bsky::EmbedGallery::decode_cbor(probe.into_decoder())?;
                 Ok(EmbedRecordWithMediaMediaUnion::EmbedGallery(Box::new(
                     inner,
                 )))
             }
             "app.bsky.embed.external" | "app.bsky.embed.external#main" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::app::bsky::EmbedExternal::decode_cbor(&mut dec)?;
+                let inner =
+                    crate::api::app::bsky::EmbedExternal::decode_cbor(probe.into_decoder())?;
                 Ok(EmbedRecordWithMediaMediaUnion::EmbedExternal(Box::new(
                     inner,
                 )))
             }
-            _ => Ok(EmbedRecordWithMediaMediaUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(EmbedRecordWithMediaMediaUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl EmbedRecordWithMedia {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(157);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -277,21 +257,30 @@ impl EmbedRecordWithMedia {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x65\x6d\x65\x64\x69\x61", |decoder| {
+            field_media = Some(EmbedRecordWithMediaMediaUnion::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x72\x65\x63\x6f\x72\x64", |decoder| {
+            field_record = Some(crate::api::app::bsky::EmbedRecord::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "media" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_media = Some(EmbedRecordWithMediaMediaUnion::decode_cbor(&mut dec)?);
+                b"media" => {
+                    field_media = Some(EmbedRecordWithMediaMediaUnion::decode_cbor(decoder)?);
                 }
-                "record" => {
+                b"record" => {
                     field_record = Some(crate::api::app::bsky::EmbedRecord::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -399,10 +388,7 @@ impl<'a> EmbedRecordWithMediaCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x65\x6d\x65\x64\x69\x61", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_media = Some(EmbedRecordWithMediaMediaUnion::decode_cbor(&mut dec)?);
+            field_media = Some(EmbedRecordWithMediaMediaUnion::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x72\x65\x63\x6f\x72\x64", |decoder| {
@@ -414,10 +400,7 @@ impl<'a> EmbedRecordWithMediaCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"media" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_media = Some(EmbedRecordWithMediaMediaUnion::decode_cbor(&mut dec)?);
+                    field_media = Some(EmbedRecordWithMediaMediaUnion::decode_cbor(decoder)?);
                 }
                 b"record" => {
                     field_record = Some(crate::api::app::bsky::EmbedRecordCborView::decode_cbor(
@@ -425,11 +408,9 @@ impl<'a> EmbedRecordWithMediaCborView<'a> {
                     )?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -584,7 +565,7 @@ impl<'de> serde::Deserialize<'de> for EmbedRecordWithMediaViewMediaUnion {
 
 impl EmbedRecordWithMediaViewMediaUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -618,70 +599,53 @@ impl EmbedRecordWithMediaViewMediaUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "app.bsky.embed.images#view" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::app::bsky::EmbedImagesView::decode_cbor(&mut dec)?;
+                let inner =
+                    crate::api::app::bsky::EmbedImagesView::decode_cbor(probe.into_decoder())?;
                 Ok(EmbedRecordWithMediaViewMediaUnion::EmbedImagesView(
                     Box::new(inner),
                 ))
             }
             "app.bsky.embed.video#view" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::app::bsky::EmbedVideoView::decode_cbor(&mut dec)?;
+                let inner =
+                    crate::api::app::bsky::EmbedVideoView::decode_cbor(probe.into_decoder())?;
                 Ok(EmbedRecordWithMediaViewMediaUnion::EmbedVideoView(
                     Box::new(inner),
                 ))
             }
             "app.bsky.embed.gallery#view" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::app::bsky::EmbedGalleryView::decode_cbor(&mut dec)?;
+                let inner =
+                    crate::api::app::bsky::EmbedGalleryView::decode_cbor(probe.into_decoder())?;
                 Ok(EmbedRecordWithMediaViewMediaUnion::EmbedGalleryView(
                     Box::new(inner),
                 ))
             }
             "app.bsky.embed.external#view" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = crate::api::app::bsky::EmbedExternalView::decode_cbor(&mut dec)?;
+                let inner =
+                    crate::api::app::bsky::EmbedExternalView::decode_cbor(probe.into_decoder())?;
                 Ok(EmbedRecordWithMediaViewMediaUnion::EmbedExternalView(
                     Box::new(inner),
                 ))
             }
-            _ => Ok(EmbedRecordWithMediaViewMediaUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(EmbedRecordWithMediaViewMediaUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl EmbedRecordWithMediaView {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(157);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -736,23 +700,34 @@ impl EmbedRecordWithMediaView {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x65\x6d\x65\x64\x69\x61", |decoder| {
+            field_media = Some(EmbedRecordWithMediaViewMediaUnion::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x72\x65\x63\x6f\x72\x64", |decoder| {
+            field_record = Some(crate::api::app::bsky::EmbedRecordView::decode_cbor(
+                decoder,
+            )?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "media" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_media = Some(EmbedRecordWithMediaViewMediaUnion::decode_cbor(&mut dec)?);
+                b"media" => {
+                    field_media = Some(EmbedRecordWithMediaViewMediaUnion::decode_cbor(decoder)?);
                 }
-                "record" => {
+                b"record" => {
                     field_record = Some(crate::api::app::bsky::EmbedRecordView::decode_cbor(
                         decoder,
                     )?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -861,10 +836,7 @@ impl<'a> EmbedRecordWithMediaViewCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x65\x6d\x65\x64\x69\x61", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_media = Some(EmbedRecordWithMediaViewMediaUnion::decode_cbor(&mut dec)?);
+            field_media = Some(EmbedRecordWithMediaViewMediaUnion::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x72\x65\x63\x6f\x72\x64", |decoder| {
@@ -876,10 +848,7 @@ impl<'a> EmbedRecordWithMediaViewCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"media" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_media = Some(EmbedRecordWithMediaViewMediaUnion::decode_cbor(&mut dec)?);
+                    field_media = Some(EmbedRecordWithMediaViewMediaUnion::decode_cbor(decoder)?);
                 }
                 b"record" => {
                     field_record = Some(
@@ -887,11 +856,9 @@ impl<'a> EmbedRecordWithMediaViewCborView<'a> {
                     );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

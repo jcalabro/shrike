@@ -167,7 +167,7 @@ impl<'de> serde::Deserialize<'de> for UnspeccedGetPostThreadV2ThreadItemValueUni
 
 impl UnspeccedGetPostThreadV2ThreadItemValueUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -199,32 +199,12 @@ impl UnspeccedGetPostThreadV2ThreadItemValueUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "app.bsky.unspecced.defs#threadItemPost" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::app::bsky::UnspeccedDefsThreadItemPost::decode_cbor(&mut dec)?;
+                let inner = crate::api::app::bsky::UnspeccedDefsThreadItemPost::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     UnspeccedGetPostThreadV2ThreadItemValueUnion::UnspeccedDefsThreadItemPost(
                         Box::new(inner),
@@ -232,17 +212,16 @@ impl UnspeccedGetPostThreadV2ThreadItemValueUnion {
                 )
             }
             "app.bsky.unspecced.defs#threadItemNoUnauthenticated" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
                 let inner =
                     crate::api::app::bsky::UnspeccedDefsThreadItemNoUnauthenticated::decode_cbor(
-                        &mut dec,
+                        probe.into_decoder(),
                     )?;
                 Ok(UnspeccedGetPostThreadV2ThreadItemValueUnion::UnspeccedDefsThreadItemNoUnauthenticated(Box::new(inner)))
             }
             "app.bsky.unspecced.defs#threadItemNotFound" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::app::bsky::UnspeccedDefsThreadItemNotFound::decode_cbor(&mut dec)?;
+                let inner = crate::api::app::bsky::UnspeccedDefsThreadItemNotFound::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     UnspeccedGetPostThreadV2ThreadItemValueUnion::UnspeccedDefsThreadItemNotFound(
                         Box::new(inner),
@@ -250,29 +229,32 @@ impl UnspeccedGetPostThreadV2ThreadItemValueUnion {
                 )
             }
             "app.bsky.unspecced.defs#threadItemBlocked" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::app::bsky::UnspeccedDefsThreadItemBlocked::decode_cbor(&mut dec)?;
+                let inner = crate::api::app::bsky::UnspeccedDefsThreadItemBlocked::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     UnspeccedGetPostThreadV2ThreadItemValueUnion::UnspeccedDefsThreadItemBlocked(
                         Box::new(inner),
                     ),
                 )
             }
-            _ => Ok(UnspeccedGetPostThreadV2ThreadItemValueUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(UnspeccedGetPostThreadV2ThreadItemValueUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl UnspeccedGetPostThreadV2ThreadItem {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(133);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -335,51 +317,47 @@ impl UnspeccedGetPostThreadV2ThreadItem {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x75\x72\x69", |decoder| {
+            field_uri = Some(
+                crate::syntax::AtUri::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x64\x65\x70\x74\x68", |decoder| {
+            field_depth = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x76\x61\x6c\x75\x65", |decoder| {
+            field_value = Some(UnspeccedGetPostThreadV2ThreadItemValueUnion::decode_cbor(
+                decoder,
+            )?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "uri" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_uri = Some(
-                            crate::syntax::AtUri::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"uri" => {
+                    field_uri = Some(
+                        crate::syntax::AtUri::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "depth" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_depth = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_depth = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"depth" => {
+                    field_depth = Some(decoder.i64()?);
                 }
-                "value" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
+                b"value" => {
                     field_value = Some(UnspeccedGetPostThreadV2ThreadItemValueUnion::decode_cbor(
-                        &mut dec,
+                        decoder,
                     )?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -527,30 +505,12 @@ impl<'a> UnspeccedGetPostThreadV2ThreadItemCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x65\x64\x65\x70\x74\x68", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_depth = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_depth = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_depth = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(b"\x65\x76\x61\x6c\x75\x65", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
             field_value = Some(UnspeccedGetPostThreadV2ThreadItemValueUnion::decode_cbor(
-                &mut dec,
+                decoder,
             )?);
             Ok(())
         })?;
@@ -563,39 +523,17 @@ impl<'a> UnspeccedGetPostThreadV2ThreadItemCborView<'a> {
                     );
                 }
                 b"depth" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_depth = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_depth = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_depth = Some(decoder.i64()?);
                 }
                 b"value" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
                     field_value = Some(UnspeccedGetPostThreadV2ThreadItemValueUnion::decode_cbor(
-                        &mut dec,
+                        decoder,
                     )?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

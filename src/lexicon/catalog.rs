@@ -1,14 +1,99 @@
 use std::collections::HashMap;
 
+use crate::cbor::cid::FastHashState;
 use crate::lexicon::error::LexiconError;
 use crate::lexicon::schema::{
     Def, FieldSchema, ObjectDef, ParamsDef, PermissionDef, PermissionSetDef, Schema, SpaceDef,
 };
 use crate::syntax::{Did, Language, Nsid, RecordKey};
 
+pub(crate) struct PropKey {
+    pub first_byte: u8,
+    pub len: u16,
+    pub is_nullable: bool,
+    pub req_bit: u64,
+    pub name: Box<str>,
+}
+
+pub(crate) struct FastObject {
+    pub prop_keys: Box<[PropKey]>,
+    pub prop_schemas: Box<[FieldSchema]>,
+    pub required_mask: u64,
+    /// Required property names corresponding to bits `0..required_names.len()` in `obj.required` order.
+    pub required_names: Box<[(Box<str>, bool, bool)]>, // (name, has_default, is_nullable)
+    /// Present only if an object declares > 64 required fields.
+    pub over_64_fallback: bool,
+}
+
+impl FastObject {
+    pub(crate) fn compile(obj: &ObjectDef) -> Self {
+        let over_64 = obj.required.len() > 64;
+        let mut required_names = Vec::with_capacity(obj.required.len());
+        let mut req_bits: HashMap<&str, u64, FastHashState> =
+            HashMap::with_capacity_and_hasher(obj.required.len(), FastHashState::default());
+        let mut required_mask: u64 = 0;
+
+        for (i, req) in obj.required.iter().enumerate() {
+            let has_default = obj
+                .properties
+                .get(req)
+                .is_some_and(|f| f.default_value().is_some());
+            let is_nullable = obj.nullable.iter().any(|n| n == req);
+            if !over_64 {
+                let bit = 1u64 << i;
+                req_bits.insert(req.as_str(), bit);
+                if !has_default {
+                    required_mask |= bit;
+                }
+            }
+            required_names.push((req.as_str().into(), has_default, is_nullable));
+        }
+
+        // Sort properties in ascending `&str` byte order so `prop_keys` matches
+        // `serde_json::Map` (`BTreeMap`) iteration order for a linear two-pointer scan.
+        let mut sorted_props: Vec<(&String, &FieldSchema)> = obj.properties.iter().collect();
+        sorted_props.sort_unstable_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
+
+        let mut prop_keys = Vec::with_capacity(sorted_props.len());
+        let mut prop_schemas = Vec::with_capacity(sorted_props.len());
+        for (name, field_schema) in sorted_props {
+            let is_nullable = obj.nullable.iter().any(|n| n == name);
+            let req_bit = req_bits.get(name.as_str()).copied().unwrap_or(0);
+            prop_keys.push(PropKey {
+                first_byte: name.as_bytes().first().copied().unwrap_or(0),
+                len: u16::try_from(name.len()).unwrap_or(u16::MAX),
+                is_nullable,
+                req_bit,
+                name: name.as_str().into(),
+            });
+            prop_schemas.push(field_schema.clone());
+        }
+
+        FastObject {
+            prop_keys: prop_keys.into_boxed_slice(),
+            prop_schemas: prop_schemas.into_boxed_slice(),
+            required_mask,
+            required_names: required_names.into_boxed_slice(),
+            over_64_fallback: over_64,
+        }
+    }
+}
+
+pub(crate) enum FastDef {
+    Record(FastObject),
+    Object(FastObject),
+    Other,
+}
+
+pub(crate) struct CatalogEntry {
+    pub schema: Schema,
+    pub main_record: Option<FastObject>,
+    pub fast_defs: HashMap<String, FastDef, FastHashState>,
+}
+
 /// A collection of parsed Lexicon schemas, keyed by NSID.
 pub struct Catalog {
-    schemas: HashMap<String, Schema, crate::cbor::cid::FastHashState>,
+    schemas: HashMap<String, CatalogEntry, FastHashState>,
 }
 
 impl Catalog {
@@ -25,16 +110,48 @@ impl Catalog {
     /// lexicon version, or is missing required fields.
     pub fn add_schema(&mut self, json: &[u8]) -> Result<(), LexiconError> {
         let schema = check_schema(serde_json::from_slice(json)?)?;
-        self.schemas.insert(schema.id.clone(), schema);
+        let mut main_record = None;
+        let mut fast_defs =
+            HashMap::with_capacity_and_hasher(schema.defs.len(), FastHashState::default());
+        for (name, def) in &schema.defs {
+            let compiled = match def {
+                Def::Record(r) => {
+                    let fo = FastObject::compile(&r.record);
+                    if name == "main" {
+                        main_record = Some(FastObject::compile(&r.record));
+                    }
+                    FastDef::Record(fo)
+                }
+                Def::Object(o) => FastDef::Object(FastObject::compile(o)),
+                _ => FastDef::Other,
+            };
+            fast_defs.insert(name.clone(), compiled);
+        }
+        let id = schema.id.clone();
+        self.schemas.insert(
+            id,
+            CatalogEntry {
+                schema,
+                main_record,
+                fast_defs,
+            },
+        );
         Ok(())
     }
 
     /// Look up a schema by its NSID.
+    #[inline]
     pub fn get(&self, nsid: &str) -> Option<&Schema> {
+        self.schemas.get(nsid).map(|e| &e.schema)
+    }
+
+    #[inline]
+    pub(crate) fn get_entry(&self, nsid: &str) -> Option<&CatalogEntry> {
         self.schemas.get(nsid)
     }
 
     /// Look up the `main` definition of the schema with the given NSID.
+    #[inline]
     pub fn main_def(&self, nsid: &str) -> Option<&Def> {
         self.get(nsid)?.defs.get("main")
     }

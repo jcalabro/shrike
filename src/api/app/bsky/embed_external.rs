@@ -17,7 +17,7 @@ pub struct EmbedExternalColorRGB {
 
 impl EmbedExternalColorRGB {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(31);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -80,72 +80,37 @@ impl EmbedExternalColorRGB {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x61\x62", |decoder| {
+            field_b = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x61\x67", |decoder| {
+            field_g = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x61\x72", |decoder| {
+            field_r = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "b" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_b = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_b = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"b" => {
+                    field_b = Some(decoder.i64()?);
                 }
-                "g" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_g = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_g = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"g" => {
+                    field_g = Some(decoder.i64()?);
                 }
-                "r" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_r = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_r = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"r" => {
+                    field_r = Some(decoder.i64()?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -299,130 +264,32 @@ impl<'a> EmbedExternalColorRGBCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x61\x62", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_b = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_b = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_b = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(b"\x61\x67", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_g = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_g = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_g = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(b"\x61\x72", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_r = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_r = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_r = Some(decoder.i64()?);
             Ok(())
         })?;
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"b" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_b = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_b = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_b = Some(decoder.i64()?);
                 }
                 b"g" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_g = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_g = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_g = Some(decoder.i64()?);
                 }
                 b"r" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_r = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_r = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_r = Some(decoder.i64()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -469,7 +336,7 @@ pub struct EmbedExternalExternal {
 
 impl EmbedExternalExternal {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(154);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -570,54 +437,71 @@ impl EmbedExternalExternal {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x75\x72\x69", |decoder| {
+            field_uri = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x74\x68\x75\x6d\x62", |decoder| {
+            field_thumb = Some(crate::api::Blob::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x74\x69\x74\x6c\x65", |decoder| {
+            field_title = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x64\x65\x73\x63\x72\x69\x70\x74\x69\x6f\x6e",
+            |decoder| {
+                field_description = Some(decoder.text()?.to_owned());
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6e\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x52\x65\x66\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_refs.push(
+                        crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "uri" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_uri = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"uri" => {
+                    field_uri = Some(decoder.text()?.to_owned());
                 }
-                "thumb" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_thumb = Some(crate::api::Blob::decode_cbor(&mut dec)?);
+                b"thumb" => {
+                    field_thumb = Some(crate::api::Blob::decode_cbor(decoder)?);
                 }
-                "title" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_title = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"title" => {
+                    field_title = Some(decoder.text()?.to_owned());
                 }
-                "description" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_description = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"description" => {
+                    field_description = Some(decoder.text()?.to_owned());
                 }
-                "associatedRefs" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_refs.push(
-                                crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"associatedRefs" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_refs.push(
+                            crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                        );
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -779,10 +663,7 @@ impl<'a> EmbedExternalExternalCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x65\x74\x68\x75\x6d\x62", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_thumb = Some(crate::api::Blob::decode_cbor(&mut dec)?);
+            field_thumb = Some(crate::api::Blob::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(b"\x65\x74\x69\x74\x6c\x65", |decoder| {
@@ -799,15 +680,13 @@ impl<'a> EmbedExternalExternalCborView<'a> {
         entries.try_field(
             b"\x6e\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x52\x65\x66\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_associated_refs.push(
-                            crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_refs.push(
+                        crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                    );
                 }
                 Ok(())
             },
@@ -818,10 +697,7 @@ impl<'a> EmbedExternalExternalCborView<'a> {
                     field_uri = Some(decoder.text()?);
                 }
                 b"thumb" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_thumb = Some(crate::api::Blob::decode_cbor(&mut dec)?);
+                    field_thumb = Some(crate::api::Blob::decode_cbor(decoder)?);
                 }
                 b"title" => {
                     field_title = Some(decoder.text()?);
@@ -830,23 +706,19 @@ impl<'a> EmbedExternalExternalCborView<'a> {
                     field_description = Some(decoder.text()?);
                 }
                 b"associatedRefs" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_refs.push(
-                                crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_refs.push(
+                            crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -888,7 +760,7 @@ pub struct EmbedExternal {
 
 impl EmbedExternal {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(89);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -935,15 +807,23 @@ impl EmbedExternal {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x68\x65\x78\x74\x65\x72\x6e\x61\x6c", |decoder| {
+            field_external = Some(EmbedExternalExternal::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "external" => {
+                b"external" => {
                     field_external = Some(EmbedExternalExternal::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1044,11 +924,9 @@ impl<'a> EmbedExternalCborView<'a> {
                     field_external = Some(EmbedExternalExternalCborView::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -1212,7 +1090,7 @@ impl<'de> serde::Deserialize<'de> for EmbedExternalViewDataUnion {
 
 impl EmbedExternalViewDataUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1250,38 +1128,16 @@ impl EmbedExternalViewDataUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "app.bsky.embed.external#viewArticle" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = EmbedExternalViewArticle::decode_cbor(&mut dec)?;
+                let inner = EmbedExternalViewArticle::decode_cbor(probe.into_decoder())?;
                 Ok(EmbedExternalViewDataUnion::EmbedExternalViewArticle(
                     Box::new(inner),
                 ))
             }
             "app.bsky.embed.external#viewArticlePublication" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = EmbedExternalViewArticlePublication::decode_cbor(&mut dec)?;
+                let inner = EmbedExternalViewArticlePublication::decode_cbor(probe.into_decoder())?;
                 Ok(
                     EmbedExternalViewDataUnion::EmbedExternalViewArticlePublication(Box::new(
                         inner,
@@ -1289,33 +1145,34 @@ impl EmbedExternalViewDataUnion {
                 )
             }
             "app.bsky.embed.external#viewGallery" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = EmbedExternalViewGallery::decode_cbor(&mut dec)?;
+                let inner = EmbedExternalViewGallery::decode_cbor(probe.into_decoder())?;
                 Ok(EmbedExternalViewDataUnion::EmbedExternalViewGallery(
                     Box::new(inner),
                 ))
             }
             "app.bsky.embed.external#viewLivestream" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = EmbedExternalViewLivestream::decode_cbor(&mut dec)?;
+                let inner = EmbedExternalViewLivestream::decode_cbor(probe.into_decoder())?;
                 Ok(EmbedExternalViewDataUnion::EmbedExternalViewLivestream(
                     Box::new(inner),
                 ))
             }
-            _ => Ok(EmbedExternalViewDataUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(EmbedExternalViewDataUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl EmbedExternalView {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(121);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1379,21 +1236,30 @@ impl EmbedExternalView {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x64\x61\x74\x61", |decoder| {
+            field_data = Some(EmbedExternalViewDataUnion::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x68\x65\x78\x74\x65\x72\x6e\x61\x6c", |decoder| {
+            field_external = Some(EmbedExternalViewExternal::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "data" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_data = Some(EmbedExternalViewDataUnion::decode_cbor(&mut dec)?);
+                b"data" => {
+                    field_data = Some(EmbedExternalViewDataUnion::decode_cbor(decoder)?);
                 }
-                "external" => {
+                b"external" => {
                     field_external = Some(EmbedExternalViewExternal::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -1496,10 +1362,7 @@ impl<'a> EmbedExternalViewCborView<'a> {
         let mut extra_cbor = Vec::new();
         let mut entries = decoder.map_entries()?;
         entries.try_field(b"\x64\x64\x61\x74\x61", |decoder| {
-            let value = decoder.decode()?;
-            let raw = crate::cbor::encode_value(&value)?;
-            let mut dec = crate::cbor::Decoder::new(&raw);
-            field_data = Some(EmbedExternalViewDataUnion::decode_cbor(&mut dec)?);
+            field_data = Some(EmbedExternalViewDataUnion::decode_cbor(decoder)?);
             Ok(())
         })?;
         entries.try_field(b"\x68\x65\x78\x74\x65\x72\x6e\x61\x6c", |decoder| {
@@ -1509,20 +1372,15 @@ impl<'a> EmbedExternalViewCborView<'a> {
         while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
                 b"data" => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_data = Some(EmbedExternalViewDataUnion::decode_cbor(&mut dec)?);
+                    field_data = Some(EmbedExternalViewDataUnion::decode_cbor(decoder)?);
                 }
                 b"external" => {
                     field_external = Some(EmbedExternalViewExternalCborView::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -1585,7 +1443,7 @@ pub struct EmbedExternalViewArticle {
 
 impl EmbedExternalViewArticle {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(154);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -1869,173 +1727,206 @@ impl EmbedExternalViewArticle {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x75\x72\x69", |decoder| {
+            field_uri = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x69\x6d\x61\x67\x65", |decoder| {
+            field_image = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x74\x69\x74\x6c\x65", |decoder| {
+            field_title = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_labels.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                    arr.decoder,
+                )?);
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6c\x69\x6b\x65\x72\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_likers.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_likers.push(
+                    crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                );
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x76\x69\x65\x77\x65\x72", |decoder| {
+            field_viewer = Some(EmbedExternalViewArticleViewerState::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x63\x72\x65\x61\x74\x65\x64\x41\x74", |decoder| {
+            field_created_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x6c\x69\x6b\x65\x43\x6f\x75\x6e\x74", |decoder| {
+            field_like_count = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x70\x75\x62\x6c\x69\x73\x68\x65\x72", |decoder| {
+            field_publisher = Some(EmbedExternalViewArticlePublication::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x75\x70\x64\x61\x74\x65\x64\x41\x74", |decoder| {
+            field_updated_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x70\x72\x6f\x76\x69\x64\x65\x72\x49\x64", |decoder| {
+            field_provider_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x64\x65\x73\x63\x72\x69\x70\x74\x69\x6f\x6e",
+            |decoder| {
+                field_description = Some(decoder.text()?.to_owned());
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6b\x72\x65\x61\x64\x69\x6e\x67\x54\x69\x6d\x65",
+            |decoder| {
+                field_reading_time = Some(decoder.i64()?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6e\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x52\x65\x66\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_refs.push(
+                        crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x72\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_profiles.push(
+                        crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "uri" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_uri = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                b"uri" => {
+                    field_uri = Some(decoder.text()?.to_owned());
+                }
+                b"image" => {
+                    field_image = Some(decoder.text()?.to_owned());
+                }
+                b"title" => {
+                    field_title = Some(decoder.text()?.to_owned());
+                }
+                b"labels" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_labels.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
-                "image" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_image = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                b"likers" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_likers.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_likers.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
-                "title" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_title = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "labels" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_labels.push(
-                                crate::api::com::atproto::LabelDefsLabel::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "likers" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_likers.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "viewer" => {
+                b"viewer" => {
                     field_viewer = Some(EmbedExternalViewArticleViewerState::decode_cbor(decoder)?);
                 }
-                "createdAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_created_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"createdAt" => {
+                    field_created_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "likeCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_like_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_like_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"likeCount" => {
+                    field_like_count = Some(decoder.i64()?);
                 }
-                "publisher" => {
+                b"publisher" => {
                     field_publisher =
                         Some(EmbedExternalViewArticlePublication::decode_cbor(decoder)?);
                 }
-                "updatedAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_updated_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                b"updatedAt" => {
+                    field_updated_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                }
+                b"providerId" => {
+                    field_provider_id = Some(decoder.text()?.to_owned());
+                }
+                b"description" => {
+                    field_description = Some(decoder.text()?.to_owned());
+                }
+                b"readingTime" => {
+                    field_reading_time = Some(decoder.i64()?);
+                }
+                b"associatedRefs" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_refs.push(
+                            crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
                         );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
-                "providerId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_provider_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "description" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_description = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "readingTime" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_reading_time = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_reading_time = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                "associatedRefs" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_refs.push(
-                                crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "associatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_profiles.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"associatedProfiles" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_profiles.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -2379,28 +2270,24 @@ impl<'a> EmbedExternalViewArticleCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_labels.push(crate::api::com::atproto::LabelDefsLabel::from_cbor_value(
-                        item,
-                    )?);
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_labels.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                    arr.decoder,
+                )?);
             }
             Ok(())
         })?;
         entries.try_field(b"\x66\x6c\x69\x6b\x65\x72\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_likers.push(
-                        crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(item)?,
-                    );
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_likers.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_likers.push(
+                    crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                );
             }
             Ok(())
         })?;
@@ -2418,22 +2305,7 @@ impl<'a> EmbedExternalViewArticleCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x69\x6c\x69\x6b\x65\x43\x6f\x75\x6e\x74", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_like_count = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_like_count = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_like_count = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(b"\x69\x70\x75\x62\x6c\x69\x73\x68\x65\x72", |decoder| {
@@ -2463,37 +2335,20 @@ impl<'a> EmbedExternalViewArticleCborView<'a> {
         entries.try_field(
             b"\x6b\x72\x65\x61\x64\x69\x6e\x67\x54\x69\x6d\x65",
             |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_reading_time = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_reading_time = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
+                field_reading_time = Some(decoder.i64()?);
                 Ok(())
             },
         )?;
         entries.try_field(
             b"\x6e\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x52\x65\x66\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_associated_refs.push(
-                            crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_refs.push(
+                        crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                    );
                 }
                 Ok(())
             },
@@ -2501,17 +2356,13 @@ impl<'a> EmbedExternalViewArticleCborView<'a> {
         entries.try_field(
             b"\x72\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_associated_profiles.push(
-                            crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_profiles.push(
+                        crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                    );
                 }
                 Ok(())
             },
@@ -2528,29 +2379,25 @@ impl<'a> EmbedExternalViewArticleCborView<'a> {
                     field_title = Some(decoder.text()?);
                 }
                 b"labels" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_labels.push(
-                                crate::api::com::atproto::LabelDefsLabel::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_labels.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
                 b"likers" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_likers.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_likers.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_likers.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 b"viewer" => {
@@ -2565,24 +2412,7 @@ impl<'a> EmbedExternalViewArticleCborView<'a> {
                     );
                 }
                 b"likeCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_like_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_like_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_like_count = Some(decoder.i64()?);
                 }
                 b"publisher" => {
                     field_publisher = Some(
@@ -2602,57 +2432,34 @@ impl<'a> EmbedExternalViewArticleCborView<'a> {
                     field_description = Some(decoder.text()?);
                 }
                 b"readingTime" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_reading_time = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_reading_time = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_reading_time = Some(decoder.i64()?);
                 }
                 b"associatedRefs" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_refs.push(
-                                crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_refs.push(
+                            crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                        );
                     }
                 }
                 b"associatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_profiles.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_profiles.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -2732,7 +2539,7 @@ pub struct EmbedExternalViewArticlePublication {
 
 impl EmbedExternalViewArticlePublication {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(154);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -3017,164 +2824,216 @@ impl EmbedExternalViewArticlePublication {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x75\x72\x69", |decoder| {
+            field_uri = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x64\x6c\x6f\x67\x6f", |decoder| {
+            field_logo = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x69\x6d\x61\x67\x65", |decoder| {
+            field_image = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x74\x68\x65\x6d\x65", |decoder| {
+            field_theme = Some(EmbedExternalViewArticlePublicationTheme::decode_cbor(
+                decoder,
+            )?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x74\x69\x74\x6c\x65", |decoder| {
+            field_title = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_labels.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                    arr.decoder,
+                )?);
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x76\x69\x65\x77\x65\x72", |decoder| {
+            field_viewer = Some(EmbedExternalViewArticlePublicationViewerState::decode_cbor(
+                decoder,
+            )?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x63\x72\x65\x61\x74\x65\x64\x41\x74", |decoder| {
+            field_created_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x75\x70\x64\x61\x74\x65\x64\x41\x74", |decoder| {
+            field_updated_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x70\x72\x6f\x76\x69\x64\x65\x72\x49\x64", |decoder| {
+            field_provider_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x64\x65\x73\x63\x72\x69\x70\x74\x69\x6f\x6e",
+            |decoder| {
+                field_description = Some(decoder.text()?.to_owned());
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6b\x73\x75\x62\x73\x63\x72\x69\x62\x65\x72\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_subscribers.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_subscribers.push(
+                        crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6e\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x52\x65\x66\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_refs.push(
+                        crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x71\x73\x75\x62\x73\x63\x72\x69\x70\x74\x69\x6f\x6e\x43\x6f\x75\x6e\x74",
+            |decoder| {
+                field_subscription_count = Some(decoder.i64()?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x72\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_profiles.push(
+                        crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "uri" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_uri = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"uri" => {
+                    field_uri = Some(decoder.text()?.to_owned());
                 }
-                "logo" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_logo = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"logo" => {
+                    field_logo = Some(decoder.text()?.to_owned());
                 }
-                "image" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_image = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"image" => {
+                    field_image = Some(decoder.text()?.to_owned());
                 }
-                "theme" => {
+                b"theme" => {
                     field_theme = Some(EmbedExternalViewArticlePublicationTheme::decode_cbor(
                         decoder,
                     )?);
                 }
-                "title" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_title = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                b"title" => {
+                    field_title = Some(decoder.text()?.to_owned());
+                }
+                b"labels" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_labels.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
-                "labels" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_labels.push(
-                                crate::api::com::atproto::LabelDefsLabel::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "viewer" => {
+                b"viewer" => {
                     field_viewer = Some(
                         EmbedExternalViewArticlePublicationViewerState::decode_cbor(decoder)?,
                     );
                 }
-                "createdAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_created_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                b"createdAt" => {
+                    field_created_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                }
+                b"updatedAt" => {
+                    field_updated_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                }
+                b"providerId" => {
+                    field_provider_id = Some(decoder.text()?.to_owned());
+                }
+                b"description" => {
+                    field_description = Some(decoder.text()?.to_owned());
+                }
+                b"subscribers" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_subscribers.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_subscribers.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
                         );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
-                "updatedAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_updated_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                b"associatedRefs" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_refs.push(
+                            crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
                         );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
-                "providerId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_provider_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"subscriptionCount" => {
+                    field_subscription_count = Some(decoder.i64()?);
                 }
-                "description" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_description = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "subscribers" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_subscribers.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "associatedRefs" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_refs.push(
-                                crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "subscriptionCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_subscription_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_subscription_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                "associatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_profiles.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"associatedProfiles" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_profiles.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -3524,15 +3383,13 @@ impl<'a> EmbedExternalViewArticlePublicationCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_labels.push(crate::api::com::atproto::LabelDefsLabel::from_cbor_value(
-                        item,
-                    )?);
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_labels.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                    arr.decoder,
+                )?);
             }
             Ok(())
         })?;
@@ -3569,17 +3426,13 @@ impl<'a> EmbedExternalViewArticlePublicationCborView<'a> {
         entries.try_field(
             b"\x6b\x73\x75\x62\x73\x63\x72\x69\x62\x65\x72\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_subscribers.push(
-                            crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_subscribers.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_subscribers.push(
+                        crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                    );
                 }
                 Ok(())
             },
@@ -3587,15 +3440,13 @@ impl<'a> EmbedExternalViewArticlePublicationCborView<'a> {
         entries.try_field(
             b"\x6e\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x52\x65\x66\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_associated_refs.push(
-                            crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_refs.push(
+                        crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                    );
                 }
                 Ok(())
             },
@@ -3603,39 +3454,20 @@ impl<'a> EmbedExternalViewArticlePublicationCborView<'a> {
         entries.try_field(
             b"\x71\x73\x75\x62\x73\x63\x72\x69\x70\x74\x69\x6f\x6e\x43\x6f\x75\x6e\x74",
             |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_subscription_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_subscription_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
+                field_subscription_count = Some(decoder.i64()?);
                 Ok(())
             },
         )?;
         entries.try_field(
             b"\x72\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_associated_profiles.push(
-                            crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_profiles.push(
+                        crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                    );
                 }
                 Ok(())
             },
@@ -3660,15 +3492,13 @@ impl<'a> EmbedExternalViewArticlePublicationCborView<'a> {
                     field_title = Some(decoder.text()?);
                 }
                 b"labels" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_labels.push(
-                                crate::api::com::atproto::LabelDefsLabel::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_labels.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
                 b"viewer" => {
@@ -3697,71 +3527,46 @@ impl<'a> EmbedExternalViewArticlePublicationCborView<'a> {
                     field_description = Some(decoder.text()?);
                 }
                 b"subscribers" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_subscribers.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_subscribers.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_subscribers.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 b"associatedRefs" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_refs.push(
-                                crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_refs.push(
+                            crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                        );
                     }
                 }
                 b"subscriptionCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_subscription_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_subscription_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_subscription_count = Some(decoder.i64()?);
                 }
                 b"associatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_profiles.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_profiles.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -3824,7 +3629,7 @@ pub struct EmbedExternalViewArticlePublicationTheme {
 
 impl EmbedExternalViewArticlePublicationTheme {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(48);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -3931,44 +3736,47 @@ impl EmbedExternalViewArticlePublicationTheme {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x66\x61\x63\x63\x65\x6e\x74", |decoder| {
+            field_accent = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x62\x61\x63\x6b\x67\x72\x6f\x75\x6e\x64", |decoder| {
+            field_background = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x66\x6f\x72\x65\x67\x72\x6f\x75\x6e\x64", |decoder| {
+            field_foreground = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x70\x61\x63\x63\x65\x6e\x74\x46\x6f\x72\x65\x67\x72\x6f\x75\x6e\x64",
+            |decoder| {
+                field_accent_foreground = Some(decoder.text()?.to_owned());
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "accent" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_accent = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"accent" => {
+                    field_accent = Some(decoder.text()?.to_owned());
                 }
-                "background" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_background = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"background" => {
+                    field_background = Some(decoder.text()?.to_owned());
                 }
-                "foreground" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_foreground = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"foreground" => {
+                    field_foreground = Some(decoder.text()?.to_owned());
                 }
-                "accentForeground" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_accent_foreground = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"accentForeground" => {
+                    field_accent_foreground = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -4137,11 +3945,9 @@ impl<'a> EmbedExternalViewArticlePublicationThemeCborView<'a> {
                     field_accent_foreground = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -4184,7 +3990,7 @@ pub struct EmbedExternalViewArticlePublicationViewerState {
 
 impl EmbedExternalViewArticlePublicationViewerState {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(48);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -4279,58 +4085,68 @@ impl EmbedExternalViewArticlePublicationViewerState {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(
+            b"\x6c\x73\x75\x62\x73\x63\x72\x69\x70\x74\x69\x6f\x6e",
+            |decoder| {
+                field_subscription = Some(
+                    crate::syntax::AtUri::try_from(decoder.text()?)
+                        .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                );
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x70\x6b\x6e\x6f\x77\x6e\x53\x75\x62\x73\x63\x72\x69\x62\x65\x72\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_known_subscribers.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_known_subscribers.push(
+                        crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x74\x6b\x6e\x6f\x77\x6e\x53\x75\x62\x73\x63\x72\x69\x62\x65\x72\x43\x6f\x75\x6e\x74",
+            |decoder| {
+                field_known_subscriber_count = Some(decoder.i64()?);
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "subscription" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_subscription = Some(
-                            crate::syntax::AtUri::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                b"subscription" => {
+                    field_subscription = Some(
+                        crate::syntax::AtUri::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                }
+                b"knownSubscribers" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_known_subscribers.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_known_subscribers.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
                         );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
-                "knownSubscribers" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_known_subscribers.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "knownSubscriberCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_known_subscriber_count =
-                                Some(i64::try_from(n).map_err(|_| {
-                                    crate::cbor::CborError::InvalidCbor(
-                                        "integer out of i64 range".into(),
-                                    )
-                                })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_known_subscriber_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"knownSubscriberCount" => {
+                    field_known_subscriber_count = Some(decoder.i64()?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -4481,17 +4297,13 @@ impl<'a> EmbedExternalViewArticlePublicationViewerStateCborView<'a> {
         entries.try_field(
             b"\x70\x6b\x6e\x6f\x77\x6e\x53\x75\x62\x73\x63\x72\x69\x62\x65\x72\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_known_subscribers.push(
-                            crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_known_subscribers.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_known_subscribers.push(
+                        crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                    );
                 }
                 Ok(())
             },
@@ -4499,22 +4311,7 @@ impl<'a> EmbedExternalViewArticlePublicationViewerStateCborView<'a> {
         entries.try_field(
             b"\x74\x6b\x6e\x6f\x77\x6e\x53\x75\x62\x73\x63\x72\x69\x62\x65\x72\x43\x6f\x75\x6e\x74",
             |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_known_subscriber_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_known_subscriber_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
+                field_known_subscriber_count = Some(decoder.i64()?);
                 Ok(())
             },
         )?;
@@ -4527,46 +4324,24 @@ impl<'a> EmbedExternalViewArticlePublicationViewerStateCborView<'a> {
                     );
                 }
                 b"knownSubscribers" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_known_subscribers.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_known_subscribers.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_known_subscribers.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 b"knownSubscriberCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_known_subscriber_count =
-                                Some(i64::try_from(n).map_err(|_| {
-                                    crate::cbor::CborError::InvalidCbor(
-                                        "integer out of i64 range".into(),
-                                    )
-                                })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_known_subscriber_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_known_subscriber_count = Some(decoder.i64()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -4608,7 +4383,7 @@ pub struct EmbedExternalViewArticleViewerState {
 
 impl EmbedExternalViewArticleViewerState {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(48);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -4703,57 +4478,65 @@ impl EmbedExternalViewArticleViewerState {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x6c\x69\x6b\x65", |decoder| {
+            field_like = Some(
+                crate::syntax::AtUri::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x6b\x6e\x6f\x77\x6e\x4c\x69\x6b\x65\x72\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_known_likers.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_known_likers.push(
+                        crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6f\x6b\x6e\x6f\x77\x6e\x4c\x69\x6b\x65\x72\x43\x6f\x75\x6e\x74",
+            |decoder| {
+                field_known_liker_count = Some(decoder.i64()?);
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "like" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_like = Some(
-                            crate::syntax::AtUri::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                b"like" => {
+                    field_like = Some(
+                        crate::syntax::AtUri::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                }
+                b"knownLikers" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_known_likers.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_known_likers.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
                         );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
-                "knownLikers" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_known_likers.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "knownLikerCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_known_liker_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_known_liker_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"knownLikerCount" => {
+                    field_known_liker_count = Some(decoder.i64()?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -4899,17 +4682,13 @@ impl<'a> EmbedExternalViewArticleViewerStateCborView<'a> {
         entries.try_field(
             b"\x6b\x6b\x6e\x6f\x77\x6e\x4c\x69\x6b\x65\x72\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_known_likers.push(
-                            crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_known_likers.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_known_likers.push(
+                        crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                    );
                 }
                 Ok(())
             },
@@ -4917,22 +4696,7 @@ impl<'a> EmbedExternalViewArticleViewerStateCborView<'a> {
         entries.try_field(
             b"\x6f\x6b\x6e\x6f\x77\x6e\x4c\x69\x6b\x65\x72\x43\x6f\x75\x6e\x74",
             |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_known_liker_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_known_liker_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
+                field_known_liker_count = Some(decoder.i64()?);
                 Ok(())
             },
         )?;
@@ -4945,45 +4709,24 @@ impl<'a> EmbedExternalViewArticleViewerStateCborView<'a> {
                     );
                 }
                 b"knownLikers" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_known_likers.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_known_likers.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_known_likers.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 b"knownLikerCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_known_liker_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_known_liker_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_known_liker_count = Some(decoder.i64()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -5040,7 +4783,7 @@ pub struct EmbedExternalViewExternal {
 
 impl EmbedExternalViewExternal {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(154);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -5252,127 +4995,161 @@ impl EmbedExternalViewExternal {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x75\x72\x69", |decoder| {
+            field_uri = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x74\x68\x75\x6d\x62", |decoder| {
+            field_thumb = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x74\x69\x74\x6c\x65", |decoder| {
+            field_title = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_labels.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                    arr.decoder,
+                )?);
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x73\x6f\x75\x72\x63\x65", |decoder| {
+            field_source = Some(EmbedExternalViewExternalSource::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x63\x72\x65\x61\x74\x65\x64\x41\x74", |decoder| {
+            field_created_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x75\x70\x64\x61\x74\x65\x64\x41\x74", |decoder| {
+            field_updated_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x64\x65\x73\x63\x72\x69\x70\x74\x69\x6f\x6e",
+            |decoder| {
+                field_description = Some(decoder.text()?.to_owned());
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6b\x72\x65\x61\x64\x69\x6e\x67\x54\x69\x6d\x65",
+            |decoder| {
+                field_reading_time = Some(decoder.i64()?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6e\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x52\x65\x66\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_refs.push(
+                        crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x72\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_profiles.push(
+                        crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "uri" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_uri = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                b"uri" => {
+                    field_uri = Some(decoder.text()?.to_owned());
+                }
+                b"thumb" => {
+                    field_thumb = Some(decoder.text()?.to_owned());
+                }
+                b"title" => {
+                    field_title = Some(decoder.text()?.to_owned());
+                }
+                b"labels" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_labels.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
-                "thumb" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_thumb = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "title" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_title = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "labels" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_labels.push(
-                                crate::api::com::atproto::LabelDefsLabel::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "source" => {
+                b"source" => {
                     field_source = Some(EmbedExternalViewExternalSource::decode_cbor(decoder)?);
                 }
-                "createdAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_created_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                b"createdAt" => {
+                    field_created_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                }
+                b"updatedAt" => {
+                    field_updated_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                }
+                b"description" => {
+                    field_description = Some(decoder.text()?.to_owned());
+                }
+                b"readingTime" => {
+                    field_reading_time = Some(decoder.i64()?);
+                }
+                b"associatedRefs" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_refs.push(
+                            crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
                         );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
-                "updatedAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_updated_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                b"associatedProfiles" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_profiles.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
                         );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "description" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_description = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "readingTime" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_reading_time = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_reading_time = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                "associatedRefs" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_refs.push(
-                                crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "associatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_profiles.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -5648,15 +5425,13 @@ impl<'a> EmbedExternalViewExternalCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_labels.push(crate::api::com::atproto::LabelDefsLabel::from_cbor_value(
-                        item,
-                    )?);
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_labels.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                    arr.decoder,
+                )?);
             }
             Ok(())
         })?;
@@ -5690,37 +5465,20 @@ impl<'a> EmbedExternalViewExternalCborView<'a> {
         entries.try_field(
             b"\x6b\x72\x65\x61\x64\x69\x6e\x67\x54\x69\x6d\x65",
             |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_reading_time = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_reading_time = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
+                field_reading_time = Some(decoder.i64()?);
                 Ok(())
             },
         )?;
         entries.try_field(
             b"\x6e\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x52\x65\x66\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_associated_refs.push(
-                            crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_refs.push(
+                        crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                    );
                 }
                 Ok(())
             },
@@ -5728,17 +5486,13 @@ impl<'a> EmbedExternalViewExternalCborView<'a> {
         entries.try_field(
             b"\x72\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_associated_profiles.push(
-                            crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_profiles.push(
+                        crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                    );
                 }
                 Ok(())
             },
@@ -5755,15 +5509,13 @@ impl<'a> EmbedExternalViewExternalCborView<'a> {
                     field_title = Some(decoder.text()?);
                 }
                 b"labels" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_labels.push(
-                                crate::api::com::atproto::LabelDefsLabel::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_labels.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
                 b"source" => {
@@ -5787,57 +5539,34 @@ impl<'a> EmbedExternalViewExternalCborView<'a> {
                     field_description = Some(decoder.text()?);
                 }
                 b"readingTime" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_reading_time = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_reading_time = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_reading_time = Some(decoder.i64()?);
                 }
                 b"associatedRefs" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_refs.push(
-                                crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_refs.push(
+                            crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                        );
                     }
                 }
                 b"associatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_profiles.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_profiles.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -5894,7 +5623,7 @@ pub struct EmbedExternalViewExternalSource {
 
 impl EmbedExternalViewExternalSource {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(114);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -6000,47 +5729,54 @@ impl EmbedExternalViewExternalSource {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x75\x72\x69", |decoder| {
+            field_uri = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x64\x69\x63\x6f\x6e", |decoder| {
+            field_icon = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x74\x68\x65\x6d\x65", |decoder| {
+            field_theme = Some(EmbedExternalViewExternalSourceTheme::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x74\x69\x74\x6c\x65", |decoder| {
+            field_title = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x64\x65\x73\x63\x72\x69\x70\x74\x69\x6f\x6e",
+            |decoder| {
+                field_description = Some(decoder.text()?.to_owned());
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "uri" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_uri = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"uri" => {
+                    field_uri = Some(decoder.text()?.to_owned());
                 }
-                "icon" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_icon = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"icon" => {
+                    field_icon = Some(decoder.text()?.to_owned());
                 }
-                "theme" => {
+                b"theme" => {
                     field_theme = Some(EmbedExternalViewExternalSourceTheme::decode_cbor(decoder)?);
                 }
-                "title" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_title = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"title" => {
+                    field_title = Some(decoder.text()?.to_owned());
                 }
-                "description" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_description = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"description" => {
+                    field_description = Some(decoder.text()?.to_owned());
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -6238,11 +5974,9 @@ impl<'a> EmbedExternalViewExternalSourceCborView<'a> {
                     field_description = Some(decoder.text()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -6289,7 +6023,7 @@ pub struct EmbedExternalViewExternalSourceTheme {
 
 impl EmbedExternalViewExternalSourceTheme {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(48);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -6396,25 +6130,54 @@ impl EmbedExternalViewExternalSourceTheme {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x69\x61\x63\x63\x65\x6e\x74\x52\x47\x42", |decoder| {
+            field_accent_r_g_b = Some(EmbedExternalColorRGB::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6d\x62\x61\x63\x6b\x67\x72\x6f\x75\x6e\x64\x52\x47\x42",
+            |decoder| {
+                field_background_r_g_b = Some(EmbedExternalColorRGB::decode_cbor(decoder)?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6d\x66\x6f\x72\x65\x67\x72\x6f\x75\x6e\x64\x52\x47\x42",
+            |decoder| {
+                field_foreground_r_g_b = Some(EmbedExternalColorRGB::decode_cbor(decoder)?);
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x73\x61\x63\x63\x65\x6e\x74\x46\x6f\x72\x65\x67\x72\x6f\x75\x6e\x64\x52\x47\x42",
+            |decoder| {
+                field_accent_foreground_r_g_b = Some(EmbedExternalColorRGB::decode_cbor(decoder)?);
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "accentRGB" => {
+                b"accentRGB" => {
                     field_accent_r_g_b = Some(EmbedExternalColorRGB::decode_cbor(decoder)?);
                 }
-                "backgroundRGB" => {
+                b"backgroundRGB" => {
                     field_background_r_g_b = Some(EmbedExternalColorRGB::decode_cbor(decoder)?);
                 }
-                "foregroundRGB" => {
+                b"foregroundRGB" => {
                     field_foreground_r_g_b = Some(EmbedExternalColorRGB::decode_cbor(decoder)?);
                 }
-                "accentForegroundRGB" => {
+                b"accentForegroundRGB" => {
                     field_accent_foreground_r_g_b =
                         Some(EmbedExternalColorRGB::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -6589,11 +6352,9 @@ impl<'a> EmbedExternalViewExternalSourceThemeCborView<'a> {
                         Some(EmbedExternalColorRGBCborView::decode_cbor(decoder)?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -6720,7 +6481,7 @@ impl<'de> serde::Deserialize<'de> for EmbedExternalViewGalleryItemsUnion {
 
 impl EmbedExternalViewGalleryItemsUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -6753,51 +6514,33 @@ impl EmbedExternalViewGalleryItemsUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "app.bsky.embed.external#viewGalleryImage" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner = EmbedExternalViewGalleryImage::decode_cbor(&mut dec)?;
+                let inner = EmbedExternalViewGalleryImage::decode_cbor(probe.into_decoder())?;
                 Ok(
                     EmbedExternalViewGalleryItemsUnion::EmbedExternalViewGalleryImage(Box::new(
                         inner,
                     )),
                 )
             }
-            _ => Ok(EmbedExternalViewGalleryItemsUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(EmbedExternalViewGalleryItemsUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
 
 impl EmbedExternalViewGallery {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(176);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -7061,174 +6804,209 @@ impl EmbedExternalViewGallery {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x75\x72\x69", |decoder| {
+            field_uri = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x69\x74\x65\x6d\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_items.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_items.push(EmbedExternalViewGalleryItemsUnion::decode_cbor(
+                    arr.decoder,
+                )?);
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x74\x69\x74\x6c\x65", |decoder| {
+            field_title = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_labels.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                    arr.decoder,
+                )?);
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6c\x69\x6b\x65\x72\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_likers.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_likers.push(
+                    crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                );
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x76\x69\x65\x77\x65\x72", |decoder| {
+            field_viewer = Some(EmbedExternalViewGalleryViewerState::decode_cbor(decoder)?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x63\x72\x65\x61\x74\x65\x64\x41\x74", |decoder| {
+            field_created_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x6c\x69\x6b\x65\x43\x6f\x75\x6e\x74", |decoder| {
+            field_like_count = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x75\x70\x64\x61\x74\x65\x64\x41\x74", |decoder| {
+            field_updated_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x70\x68\x6f\x74\x6f\x43\x6f\x75\x6e\x74", |decoder| {
+            field_photo_count = Some(decoder.i64()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x70\x72\x6f\x76\x69\x64\x65\x72\x49\x64", |decoder| {
+            field_provider_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x64\x65\x73\x63\x72\x69\x70\x74\x69\x6f\x6e",
+            |decoder| {
+                field_description = Some(decoder.text()?.to_owned());
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6e\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x52\x65\x66\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_refs.push(
+                        crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x72\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_profiles.push(
+                        crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "uri" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_uri = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                b"uri" => {
+                    field_uri = Some(decoder.text()?.to_owned());
+                }
+                b"items" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_items.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_items.push(EmbedExternalViewGalleryItemsUnion::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
-                "items" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            let raw = crate::cbor::encode_value(&item)?;
-                            let mut dec = crate::cbor::Decoder::new(&raw);
-                            field_items
-                                .push(EmbedExternalViewGalleryItemsUnion::decode_cbor(&mut dec)?);
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                b"title" => {
+                    field_title = Some(decoder.text()?.to_owned());
+                }
+                b"labels" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_labels.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
-                "title" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_title = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                b"likers" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_likers.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_likers.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
-                "labels" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_labels.push(
-                                crate::api::com::atproto::LabelDefsLabel::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "likers" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_likers.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "viewer" => {
+                b"viewer" => {
                     field_viewer = Some(EmbedExternalViewGalleryViewerState::decode_cbor(decoder)?);
                 }
-                "createdAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_created_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                b"createdAt" => {
+                    field_created_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                }
+                b"likeCount" => {
+                    field_like_count = Some(decoder.i64()?);
+                }
+                b"updatedAt" => {
+                    field_updated_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                }
+                b"photoCount" => {
+                    field_photo_count = Some(decoder.i64()?);
+                }
+                b"providerId" => {
+                    field_provider_id = Some(decoder.text()?.to_owned());
+                }
+                b"description" => {
+                    field_description = Some(decoder.text()?.to_owned());
+                }
+                b"associatedRefs" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_refs.push(
+                            crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
                         );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
-                "likeCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_like_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_like_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                "updatedAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_updated_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                b"associatedProfiles" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_profiles.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
                         );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "photoCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_photo_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_photo_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
-                }
-                "providerId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_provider_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "description" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_description = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "associatedRefs" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_refs.push(
-                                crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "associatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_profiles.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -7555,15 +7333,13 @@ impl<'a> EmbedExternalViewGalleryCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x65\x69\x74\x65\x6d\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    let raw = crate::cbor::encode_value(&item)?;
-                    let mut dec = crate::cbor::Decoder::new(&raw);
-                    field_items.push(EmbedExternalViewGalleryItemsUnion::decode_cbor(&mut dec)?);
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_items.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_items.push(EmbedExternalViewGalleryItemsUnion::decode_cbor(
+                    arr.decoder,
+                )?);
             }
             Ok(())
         })?;
@@ -7572,28 +7348,24 @@ impl<'a> EmbedExternalViewGalleryCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_labels.push(crate::api::com::atproto::LabelDefsLabel::from_cbor_value(
-                        item,
-                    )?);
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_labels.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                    arr.decoder,
+                )?);
             }
             Ok(())
         })?;
         entries.try_field(b"\x66\x6c\x69\x6b\x65\x72\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_likers.push(
-                        crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(item)?,
-                    );
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_likers.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_likers.push(
+                    crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                );
             }
             Ok(())
         })?;
@@ -7611,22 +7383,7 @@ impl<'a> EmbedExternalViewGalleryCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x69\x6c\x69\x6b\x65\x43\x6f\x75\x6e\x74", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_like_count = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_like_count = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_like_count = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(b"\x69\x75\x70\x64\x61\x74\x65\x64\x41\x74", |decoder| {
@@ -7637,22 +7394,7 @@ impl<'a> EmbedExternalViewGalleryCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x6a\x70\x68\x6f\x74\x6f\x43\x6f\x75\x6e\x74", |decoder| {
-            let value = decoder.decode()?;
-            match value {
-                crate::cbor::Value::Unsigned(n) => {
-                    field_photo_count = Some(i64::try_from(n).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                    })?);
-                }
-                crate::cbor::Value::Signed(n) => {
-                    field_photo_count = Some(n);
-                }
-                _ => {
-                    return Err(crate::cbor::CborError::InvalidCbor(
-                        "expected integer".into(),
-                    ));
-                }
-            }
+            field_photo_count = Some(decoder.i64()?);
             Ok(())
         })?;
         entries.try_field(b"\x6a\x70\x72\x6f\x76\x69\x64\x65\x72\x49\x64", |decoder| {
@@ -7669,15 +7411,13 @@ impl<'a> EmbedExternalViewGalleryCborView<'a> {
         entries.try_field(
             b"\x6e\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x52\x65\x66\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_associated_refs.push(
-                            crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_refs.push(
+                        crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                    );
                 }
                 Ok(())
             },
@@ -7685,17 +7425,13 @@ impl<'a> EmbedExternalViewGalleryCborView<'a> {
         entries.try_field(
             b"\x72\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_associated_profiles.push(
-                            crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_profiles.push(
+                        crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                    );
                 }
                 Ok(())
             },
@@ -7706,45 +7442,38 @@ impl<'a> EmbedExternalViewGalleryCborView<'a> {
                     field_uri = Some(decoder.text()?);
                 }
                 b"items" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            let raw = crate::cbor::encode_value(&item)?;
-                            let mut dec = crate::cbor::Decoder::new(&raw);
-                            field_items
-                                .push(EmbedExternalViewGalleryItemsUnion::decode_cbor(&mut dec)?);
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_items.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_items.push(EmbedExternalViewGalleryItemsUnion::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
                 b"title" => {
                     field_title = Some(decoder.text()?);
                 }
                 b"labels" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_labels.push(
-                                crate::api::com::atproto::LabelDefsLabel::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_labels.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
                 b"likers" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_likers.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_likers.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_likers.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 b"viewer" => {
@@ -7759,24 +7488,7 @@ impl<'a> EmbedExternalViewGalleryCborView<'a> {
                     );
                 }
                 b"likeCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_like_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_like_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_like_count = Some(decoder.i64()?);
                 }
                 b"updatedAt" => {
                     field_updated_at = Some(
@@ -7785,24 +7497,7 @@ impl<'a> EmbedExternalViewGalleryCborView<'a> {
                     );
                 }
                 b"photoCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_photo_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_photo_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_photo_count = Some(decoder.i64()?);
                 }
                 b"providerId" => {
                     field_provider_id = Some(decoder.text()?);
@@ -7811,37 +7506,31 @@ impl<'a> EmbedExternalViewGalleryCborView<'a> {
                     field_description = Some(decoder.text()?);
                 }
                 b"associatedRefs" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_refs.push(
-                                crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_refs.push(
+                            crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                        );
                     }
                 }
                 b"associatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_profiles.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_profiles.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -7900,7 +7589,7 @@ pub struct EmbedExternalViewGalleryImage {
 
 impl EmbedExternalViewGalleryImage {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(123);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -7989,41 +7678,51 @@ impl EmbedExternalViewGalleryImage {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x61\x6c\x74", |decoder| {
+            field_alt = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x68\x66\x75\x6c\x6c\x73\x69\x7a\x65", |decoder| {
+            field_fullsize = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x74\x68\x75\x6d\x62\x6e\x61\x69\x6c", |decoder| {
+            field_thumbnail = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x61\x73\x70\x65\x63\x74\x52\x61\x74\x69\x6f",
+            |decoder| {
+                field_aspect_ratio = Some(
+                    crate::api::app::bsky::EmbedDefsAspectRatio::decode_cbor(decoder)?,
+                );
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "alt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_alt = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"alt" => {
+                    field_alt = Some(decoder.text()?.to_owned());
                 }
-                "fullsize" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_fullsize = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"fullsize" => {
+                    field_fullsize = Some(decoder.text()?.to_owned());
                 }
-                "thumbnail" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_thumbnail = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"thumbnail" => {
+                    field_thumbnail = Some(decoder.text()?.to_owned());
                 }
-                "aspectRatio" => {
+                b"aspectRatio" => {
                     field_aspect_ratio = Some(
                         crate::api::app::bsky::EmbedDefsAspectRatio::decode_cbor(decoder)?,
                     );
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -8202,11 +7901,9 @@ impl<'a> EmbedExternalViewGalleryImageCborView<'a> {
                     );
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -8253,7 +7950,7 @@ pub struct EmbedExternalViewGalleryViewerState {
 
 impl EmbedExternalViewGalleryViewerState {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(48);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -8348,57 +8045,65 @@ impl EmbedExternalViewGalleryViewerState {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x64\x6c\x69\x6b\x65", |decoder| {
+            field_like = Some(
+                crate::syntax::AtUri::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x6b\x6e\x6f\x77\x6e\x4c\x69\x6b\x65\x72\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_known_likers.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_known_likers.push(
+                        crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6f\x6b\x6e\x6f\x77\x6e\x4c\x69\x6b\x65\x72\x43\x6f\x75\x6e\x74",
+            |decoder| {
+                field_known_liker_count = Some(decoder.i64()?);
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "like" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_like = Some(
-                            crate::syntax::AtUri::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                b"like" => {
+                    field_like = Some(
+                        crate::syntax::AtUri::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                }
+                b"knownLikers" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_known_likers.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_known_likers.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
                         );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
-                "knownLikers" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_known_likers.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "knownLikerCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_known_liker_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_known_liker_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                b"knownLikerCount" => {
+                    field_known_liker_count = Some(decoder.i64()?);
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -8544,17 +8249,13 @@ impl<'a> EmbedExternalViewGalleryViewerStateCborView<'a> {
         entries.try_field(
             b"\x6b\x6b\x6e\x6f\x77\x6e\x4c\x69\x6b\x65\x72\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_known_likers.push(
-                            crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_known_likers.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_known_likers.push(
+                        crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                    );
                 }
                 Ok(())
             },
@@ -8562,22 +8263,7 @@ impl<'a> EmbedExternalViewGalleryViewerStateCborView<'a> {
         entries.try_field(
             b"\x6f\x6b\x6e\x6f\x77\x6e\x4c\x69\x6b\x65\x72\x43\x6f\x75\x6e\x74",
             |decoder| {
-                let value = decoder.decode()?;
-                match value {
-                    crate::cbor::Value::Unsigned(n) => {
-                        field_known_liker_count = Some(i64::try_from(n).map_err(|_| {
-                            crate::cbor::CborError::InvalidCbor("integer out of i64 range".into())
-                        })?);
-                    }
-                    crate::cbor::Value::Signed(n) => {
-                        field_known_liker_count = Some(n);
-                    }
-                    _ => {
-                        return Err(crate::cbor::CborError::InvalidCbor(
-                            "expected integer".into(),
-                        ));
-                    }
-                }
+                field_known_liker_count = Some(decoder.i64()?);
                 Ok(())
             },
         )?;
@@ -8590,45 +8276,24 @@ impl<'a> EmbedExternalViewGalleryViewerStateCborView<'a> {
                     );
                 }
                 b"knownLikers" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_known_likers.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_known_likers.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_known_likers.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 b"knownLikerCount" => {
-                    let value = decoder.decode()?;
-                    match value {
-                        crate::cbor::Value::Unsigned(n) => {
-                            field_known_liker_count = Some(i64::try_from(n).map_err(|_| {
-                                crate::cbor::CborError::InvalidCbor(
-                                    "integer out of i64 range".into(),
-                                )
-                            })?);
-                        }
-                        crate::cbor::Value::Signed(n) => {
-                            field_known_liker_count = Some(n);
-                        }
-                        _ => {
-                            return Err(crate::cbor::CborError::InvalidCbor(
-                                "expected integer".into(),
-                            ));
-                        }
-                    }
+                    field_known_liker_count = Some(decoder.i64()?);
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }
@@ -8688,7 +8353,7 @@ pub struct EmbedExternalViewLivestream {
 
 impl EmbedExternalViewLivestream {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(164);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -8942,153 +8607,197 @@ impl EmbedExternalViewLivestream {
         let mut extra_cbor: Vec<(String, Vec<u8>)> = Vec::new();
 
         let mut entries = decoder.map_entries()?;
-        while let Some(result) = entries.next_with(|key, decoder| {
+        entries.try_field(b"\x63\x75\x72\x69", |decoder| {
+            field_uri = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x69\x6d\x61\x67\x65", |decoder| {
+            field_image = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x65\x74\x69\x74\x6c\x65", |decoder| {
+            field_title = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x61\x63\x74\x69\x76\x65", |decoder| {
+            field_active = Some(decoder.bool()?);
+            Ok(())
+        })?;
+        entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_labels.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                    arr.decoder,
+                )?);
+            }
+            Ok(())
+        })?;
+        entries.try_field(b"\x67\x65\x6e\x64\x65\x64\x41\x74", |decoder| {
+            field_ended_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x63\x72\x65\x61\x74\x65\x64\x41\x74", |decoder| {
+            field_created_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x73\x74\x61\x72\x74\x65\x64\x41\x74", |decoder| {
+            field_started_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x69\x75\x70\x64\x61\x74\x65\x64\x41\x74", |decoder| {
+            field_updated_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x6c\x61\x73\x74\x53\x65\x65\x6e\x41\x74", |decoder| {
+            field_last_seen_at = Some(
+                crate::syntax::Datetime::try_from(decoder.text()?)
+                    .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+            );
+            Ok(())
+        })?;
+        entries.try_field(b"\x6a\x70\x72\x6f\x76\x69\x64\x65\x72\x49\x64", |decoder| {
+            field_provider_id = Some(decoder.text()?.to_owned());
+            Ok(())
+        })?;
+        entries.try_field(
+            b"\x6b\x64\x65\x73\x63\x72\x69\x70\x74\x69\x6f\x6e",
+            |decoder| {
+                field_description = Some(decoder.text()?.to_owned());
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x6e\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x52\x65\x66\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_refs.push(
+                        crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        entries.try_field(
+            b"\x72\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
+            |decoder| {
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_profiles.push(
+                        crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        while let Some(result) = entries.next_raw(|key, decoder| {
             match key {
-                "uri" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_uri = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
+                b"uri" => {
+                    field_uri = Some(decoder.text()?.to_owned());
+                }
+                b"image" => {
+                    field_image = Some(decoder.text()?.to_owned());
+                }
+                b"title" => {
+                    field_title = Some(decoder.text()?.to_owned());
+                }
+                b"active" => {
+                    field_active = Some(decoder.bool()?);
+                }
+                b"labels" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_labels.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
-                "image" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_image = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"endedAt" => {
+                    field_ended_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "title" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_title = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
+                b"createdAt" => {
+                    field_created_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "active" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_active = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                b"startedAt" => {
+                    field_started_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "labels" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_labels.push(
-                                crate::api::com::atproto::LabelDefsLabel::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
+                b"updatedAt" => {
+                    field_updated_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
                 }
-                "endedAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_ended_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                b"lastSeenAt" => {
+                    field_last_seen_at = Some(
+                        crate::syntax::Datetime::try_from(decoder.text()?)
+                            .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                    );
+                }
+                b"providerId" => {
+                    field_provider_id = Some(decoder.text()?.to_owned());
+                }
+                b"description" => {
+                    field_description = Some(decoder.text()?.to_owned());
+                }
+                b"associatedRefs" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_refs.push(
+                            crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
                         );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
                     }
                 }
-                "createdAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_created_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
+                b"associatedProfiles" => {
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_profiles.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
                         );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "startedAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_started_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "updatedAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_updated_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "lastSeenAt" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_last_seen_at = Some(
-                            crate::syntax::Datetime::try_from(s)
-                                .map_err(|e| crate::cbor::CborError::InvalidCbor(e.to_string()))?,
-                        );
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "providerId" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_provider_id = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "description" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Text(s) = value {
-                        field_description = Some(s.to_string());
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected text".into()));
-                    }
-                }
-                "associatedRefs" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_refs.push(
-                                crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
-                    }
-                }
-                "associatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_profiles.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
                     }
                 }
                 _ => {
-                    let value = decoder.decode()?;
-                    let raw = crate::cbor::encode_value(&value)?;
-                    extra_cbor.push((key.to_string(), raw));
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
+                    let start = decoder.position();
+                    decoder.skip_value()?;
+                    extra_cbor.push((
+                        key.to_owned(),
+                        decoder.raw_input()[start..decoder.position()].to_vec(),
+                    ));
                 }
             }
             Ok(())
@@ -9408,24 +9117,17 @@ impl<'a> EmbedExternalViewLivestreamCborView<'a> {
             Ok(())
         })?;
         entries.try_field(b"\x66\x61\x63\x74\x69\x76\x65", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Bool(b) = value {
-                field_active = Some(b);
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-            }
+            field_active = Some(decoder.bool()?);
             Ok(())
         })?;
         entries.try_field(b"\x66\x6c\x61\x62\x65\x6c\x73", |decoder| {
-            let value = decoder.decode()?;
-            if let crate::cbor::Value::Array(items) = value {
-                for item in items {
-                    field_labels.push(crate::api::com::atproto::LabelDefsLabel::from_cbor_value(
-                        item,
-                    )?);
-                }
-            } else {
-                return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+            let arr = decoder.array_len()?;
+            let len = arr.len;
+            field_labels.reserve(len.min(arr.decoder.remaining()));
+            for _ in 0..len {
+                field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                    arr.decoder,
+                )?);
             }
             Ok(())
         })?;
@@ -9478,15 +9180,13 @@ impl<'a> EmbedExternalViewLivestreamCborView<'a> {
         entries.try_field(
             b"\x6e\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x52\x65\x66\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_associated_refs.push(
-                            crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_refs.push(
+                        crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                    );
                 }
                 Ok(())
             },
@@ -9494,17 +9194,13 @@ impl<'a> EmbedExternalViewLivestreamCborView<'a> {
         entries.try_field(
             b"\x72\x61\x73\x73\x6f\x63\x69\x61\x74\x65\x64\x50\x72\x6f\x66\x69\x6c\x65\x73",
             |decoder| {
-                let value = decoder.decode()?;
-                if let crate::cbor::Value::Array(items) = value {
-                    for item in items {
-                        field_associated_profiles.push(
-                            crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                item,
-                            )?,
-                        );
-                    }
-                } else {
-                    return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                let arr = decoder.array_len()?;
+                let len = arr.len;
+                field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                for _ in 0..len {
+                    field_associated_profiles.push(
+                        crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(arr.decoder)?,
+                    );
                 }
                 Ok(())
             },
@@ -9521,23 +9217,16 @@ impl<'a> EmbedExternalViewLivestreamCborView<'a> {
                     field_title = Some(decoder.text()?);
                 }
                 b"active" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Bool(b) = value {
-                        field_active = Some(b);
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected bool".into()));
-                    }
+                    field_active = Some(decoder.bool()?);
                 }
                 b"labels" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_labels.push(
-                                crate::api::com::atproto::LabelDefsLabel::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_labels.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_labels.push(crate::api::com::atproto::LabelDefsLabel::decode_cbor(
+                            arr.decoder,
+                        )?);
                     }
                 }
                 b"endedAt" => {
@@ -9577,37 +9266,31 @@ impl<'a> EmbedExternalViewLivestreamCborView<'a> {
                     field_description = Some(decoder.text()?);
                 }
                 b"associatedRefs" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_refs.push(
-                                crate::api::com::atproto::RepoStrongRef::from_cbor_value(item)?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_refs.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_refs.push(
+                            crate::api::com::atproto::RepoStrongRef::decode_cbor(arr.decoder)?,
+                        );
                     }
                 }
                 b"associatedProfiles" => {
-                    let value = decoder.decode()?;
-                    if let crate::cbor::Value::Array(items) = value {
-                        for item in items {
-                            field_associated_profiles.push(
-                                crate::api::app::bsky::ActorDefsProfileViewBasic::from_cbor_value(
-                                    item,
-                                )?,
-                            );
-                        }
-                    } else {
-                        return Err(crate::cbor::CborError::InvalidCbor("expected array".into()));
+                    let arr = decoder.array_len()?;
+                    let len = arr.len;
+                    field_associated_profiles.reserve(len.min(arr.decoder.remaining()));
+                    for _ in 0..len {
+                        field_associated_profiles.push(
+                            crate::api::app::bsky::ActorDefsProfileViewBasic::decode_cbor(
+                                arr.decoder,
+                            )?,
+                        );
                     }
                 }
                 _ => {
-                    let key = core::str::from_utf8(key).map_err(|_| {
-                        crate::cbor::CborError::InvalidCbor("invalid UTF-8 in text string".into())
-                    })?;
+                    let key = crate::cbor::decode::str_from_utf8_cbor(key)?;
                     let start = decoder.position();
-                    let _ = decoder.decode()?;
+                    decoder.skip_value()?;
                     extra_cbor.push((key, &decoder.raw_input()[start..decoder.position()]));
                 }
             }

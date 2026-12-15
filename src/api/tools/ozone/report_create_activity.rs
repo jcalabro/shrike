@@ -205,7 +205,7 @@ impl<'de> serde::Deserialize<'de> for ReportCreateActivityInputActivityUnion {
 
 impl ReportCreateActivityInputActivityUnion {
     pub fn to_cbor(&self) -> Result<Vec<u8>, crate::cbor::CborError> {
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(128);
         self.encode_cbor(&mut buf)?;
         Ok(buf)
     }
@@ -253,32 +253,12 @@ impl ReportCreateActivityInputActivityUnion {
     }
 
     pub fn decode_cbor(decoder: &mut crate::cbor::Decoder) -> Result<Self, crate::cbor::CborError> {
-        // Save position, decode the value, look for $type key.
-        let start = decoder.position();
-        let val = decoder.decode()?;
-        let end = decoder.position();
-        let raw = &decoder.raw_input()[start..end];
-        let entries = match val {
-            crate::cbor::Value::Map(entries) => entries,
-            _ => {
-                return Err(crate::cbor::CborError::InvalidCbor(
-                    "expected map for union".into(),
-                ));
-            }
-        };
-        let type_str = entries
-            .iter()
-            .find(|(k, _)| *k == "$type")
-            .and_then(|(_, v)| match v {
-                crate::cbor::Value::Text(s) => Some(*s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match type_str {
+        let probe = decoder.probe_union()?;
+        match probe.type_str() {
             "tools.ozone.report.defs#queueActivity" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::tools::ozone::ReportDefsQueueActivity::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ReportDefsQueueActivity::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     ReportCreateActivityInputActivityUnion::ReportDefsQueueActivity(Box::new(
                         inner,
@@ -286,9 +266,9 @@ impl ReportCreateActivityInputActivityUnion {
                 )
             }
             "tools.ozone.report.defs#assignmentActivity" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::tools::ozone::ReportDefsAssignmentActivity::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ReportDefsAssignmentActivity::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     ReportCreateActivityInputActivityUnion::ReportDefsAssignmentActivity(Box::new(
                         inner,
@@ -296,9 +276,9 @@ impl ReportCreateActivityInputActivityUnion {
                 )
             }
             "tools.ozone.report.defs#escalationActivity" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::tools::ozone::ReportDefsEscalationActivity::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ReportDefsEscalationActivity::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     ReportCreateActivityInputActivityUnion::ReportDefsEscalationActivity(Box::new(
                         inner,
@@ -306,9 +286,9 @@ impl ReportCreateActivityInputActivityUnion {
                 )
             }
             "tools.ozone.report.defs#closeActivity" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::tools::ozone::ReportDefsCloseActivity::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ReportDefsCloseActivity::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     ReportCreateActivityInputActivityUnion::ReportDefsCloseActivity(Box::new(
                         inner,
@@ -316,9 +296,9 @@ impl ReportCreateActivityInputActivityUnion {
                 )
             }
             "tools.ozone.report.defs#reopenActivity" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::tools::ozone::ReportDefsReopenActivity::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ReportDefsReopenActivity::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(
                     ReportCreateActivityInputActivityUnion::ReportDefsReopenActivity(Box::new(
                         inner,
@@ -326,18 +306,21 @@ impl ReportCreateActivityInputActivityUnion {
                 )
             }
             "tools.ozone.report.defs#noteActivity" => {
-                let mut dec = crate::cbor::Decoder::new(raw);
-                let inner =
-                    crate::api::tools::ozone::ReportDefsNoteActivity::decode_cbor(&mut dec)?;
+                let inner = crate::api::tools::ozone::ReportDefsNoteActivity::decode_cbor(
+                    probe.into_decoder(),
+                )?;
                 Ok(ReportCreateActivityInputActivityUnion::ReportDefsNoteActivity(Box::new(inner)))
             }
-            _ => Ok(ReportCreateActivityInputActivityUnion::Unknown(
-                crate::api::UnknownUnionVariant {
-                    r#type: type_str.to_string(),
-                    json: None,
-                    cbor: Some(raw.to_vec()),
-                },
-            )),
+            _ => {
+                let (type_str, raw) = probe.finish_raw()?;
+                Ok(ReportCreateActivityInputActivityUnion::Unknown(
+                    crate::api::UnknownUnionVariant {
+                        r#type: type_str.to_string(),
+                        json: None,
+                        cbor: Some(raw.to_vec()),
+                    },
+                ))
+            }
         }
     }
 }
