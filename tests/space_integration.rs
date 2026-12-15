@@ -28,10 +28,11 @@ use shrike::cbor::{Cid, Codec};
 use shrike::crypto::{P256SigningKey, SigningKey, VerifyingKey, parse_did_key};
 use shrike::identity::{Identity, IdentityError, IdentityResolver, ServiceEndpoint};
 use shrike::space::{
-    AddressPolicy, COMMIT_VERSION, DelegationSource, LtHash, MacResponseSigner, NotifyHub,
-    RevocationSet, SpaceCommit, SpaceCredentialAuth, SpaceCredentials, SpaceError, SpaceReader,
-    SyncEvent, SyncState, create_delegation_token, create_space_credential,
-    verify_delegation_token, write_repo_star,
+    AddressPolicy, COMMIT_MAC_HEADER, COMMIT_VERSION, CREDENTIAL_AUTH_SCHEME, DelegationSource,
+    LtHash, MacProfile, MacResponseSigner, NotifyHub, RevocationSet, SpaceCommit,
+    SpaceCredentialAuth, SpaceCredentials, SpaceError, SpaceReader, SyncEvent, SyncState,
+    create_delegation_token, create_space_credential, encapsulate_mac_key, format_mac_request,
+    sign_credential_request, verify_commit_mac, verify_delegation_token, write_repo_star,
 };
 use shrike::syntax::{AtUri, Did, Nsid, RecordKey, SpaceRef, Tid};
 use shrike::xrpc_server::{Output, RequestContext, Server, ServerError};
@@ -933,4 +934,162 @@ async fn singleflight_recovers_after_leader_cancellation() {
     // Subsequent authorize_space MUST recover and succeed as the new leader!
     let cred = reader.authorize_space(&space, false).await.unwrap();
     assert!(!cred.credential.is_empty());
+}
+
+/// Interop with other implementations' header spellings: the
+/// `Atproto-Space-Credential` scheme is case-insensitive (RFC 9110 §11.1), and
+/// the Dictionary fields `Signature-Input`, `Signature` and `Accept-Signature`
+/// may be split across field lines, which are joined with ", " (RFC 9651 §4.2).
+#[tokio::test]
+async fn space_header_interop_scheme_case_and_split_field_lines() {
+    let alice_did: Did = "did:plc:alice00000000000000000000".parse().unwrap();
+    let bob_did: Did = "did:plc:bob0000000000000000000000".parse().unwrap();
+    let space =
+        SpaceRef::parse("at:space/did:plc:alice00000000000000000000/org.example.forum/self")
+            .unwrap();
+    let alice_sk = P256SigningKey::generate();
+    let bob_sk = P256SigningKey::generate();
+    let bob_kem = Arc::new(P256SigningKey::generate());
+
+    let resolver = Arc::new(SwarmResolver::new());
+    resolver.register(&alice_did, "http://127.0.0.1:1", &alice_sk, &alice_sk);
+    resolver.register(&bob_did, "http://127.0.0.1:1", &bob_sk, &bob_kem);
+
+    let commit = SpaceCommit {
+        ver: COMMIT_VERSION,
+        repo: bob_did.clone(),
+        space: space.clone(),
+        rev: now_tid(),
+        data: LtHash::new().digest(),
+    };
+    let signer = Arc::new(MacResponseSigner::new(Arc::clone(&bob_kem)));
+    let server = {
+        let commit = commit.clone();
+        Server::new()
+            .route("com.atproto.space.getLatestCommit")
+            .auth(SpaceCredentialAuth::new(
+                bob_did.clone(),
+                Arc::clone(&resolver),
+                Arc::new(RevocationSet::default()),
+            ))
+            .query_raw(move |ctx: RequestContext<SpaceCredentials>| {
+                let signer = Arc::clone(&signer);
+                let commit = commit.clone();
+                async move { signer.attach_commit_mac(&ctx.headers, &commit, Output::empty()) }
+            })
+    };
+    let addr = spawn_server(server).await;
+    let url = format!("http://{addr}/xrpc/com.atproto.space.getLatestCommit");
+
+    let cred_key = P256SigningKey::generate();
+    let jwt = create_space_credential(
+        &alice_did,
+        &space,
+        cred_key.p256_public_key(),
+        &alice_sk,
+        Some(300),
+    )
+    .unwrap();
+    let http = reqwest::Client::new();
+
+    // Returns a request whose PoP signature covers `scheme jwt` as sent.
+    let request = |scheme: &str| {
+        let auth = format!("{scheme} {jwt}");
+        let pop = sign_credential_request(&auth, &bob_did, &cred_key).unwrap();
+        http.get(&url)
+            .header("authorization", pop.authorization)
+            .header("atproto-space-audience", pop.atproto_space_audience)
+            .header("signature-input", pop.signature_input)
+            .header("signature", pop.signature)
+    };
+
+    // Scheme case.
+    for scheme in [
+        "Atproto-Space-Credential",
+        "atproto-space-credential",
+        "ATPROTO-SPACE-CREDENTIAL",
+    ] {
+        let resp = request(scheme).send().await.unwrap();
+        assert_eq!(resp.status(), 200, "{scheme}");
+    }
+    for scheme in ["Bearer", "Atproto-Space-CredentialX", "Atproto-Space"] {
+        let resp = request(scheme).send().await.unwrap();
+        assert_eq!(resp.status(), 401, "{scheme}");
+    }
+
+    // An unrelated signature on extra Signature-Input / Signature lines.
+    let resp = request(CREDENTIAL_AUTH_SCHEME)
+        .header(
+            "signature-input",
+            r#"other=("@method");tag="something-else""#,
+        )
+        .header("signature", "other=:AAAA:")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+
+    // Our tag on two lines is still ambiguous and refused.
+    let resp = request(CREDENTIAL_AUTH_SCHEME)
+        .header(
+            "signature-input",
+            r#"sig2=("authorization" "atproto-space-audience");tag="atproto-space-credential""#,
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 401);
+
+    // A second Authorization line is never combined.
+    let resp = request(CREDENTIAL_AUTH_SCHEME)
+        .header("authorization", "Bearer extra")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 401);
+
+    // Our MAC request on a second Accept-Signature line, after an unrelated one.
+    let (key_share, secret) = encapsulate_mac_key(bob_kem.p256_public_key()).unwrap();
+    let accept = format_mac_request(MacProfile::Commit, &key_share);
+    let resp = request(CREDENTIAL_AUTH_SCHEME)
+        .header(
+            "accept-signature",
+            r#"other=("@method");tag="something-else""#,
+        )
+        .header("accept-signature", &accept)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let header = |name: &str| resp.headers().get(name).unwrap().to_str().unwrap();
+    verify_commit_mac(
+        &commit,
+        header(COMMIT_MAC_HEADER),
+        header("signature-input"),
+        header("signature"),
+        &key_share,
+        &secret,
+    )
+    .unwrap();
+
+    // The same MAC tag twice across Accept-Signature lines is refused.
+    let resp = request(CREDENTIAL_AUTH_SCHEME)
+        .header("accept-signature", &accept)
+        .header(
+            "accept-signature",
+            format!("dup={}", accept.split_once('=').unwrap().1),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 400);
+
+    // Empty Accept-Signature lines are ignored: no MAC, no error.
+    let resp = request(CREDENTIAL_AUTH_SCHEME)
+        .header("accept-signature", "")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert!(resp.headers().get(COMMIT_MAC_HEADER).is_none());
 }

@@ -44,8 +44,8 @@ pub use credential::{
 pub use didrkey::{did_to_record_key, record_key_to_did};
 pub use error::SpaceError;
 pub use httpsig::{
-    CREDENTIAL_SIG_ALG, CREDENTIAL_SIG_LABEL, CREDENTIAL_SIG_TAG, CredentialSigHeaders,
-    sign_credential_request, verify_credential_request,
+    CREDENTIAL_AUTH_SCHEME, CREDENTIAL_SIG_ALG, CREDENTIAL_SIG_LABEL, CREDENTIAL_SIG_TAG,
+    CredentialSigHeaders, sign_credential_request, verify_credential_request,
 };
 pub use kem::{ct_eq, decapsulate_mac_key, encapsulate_mac_key, hmac_sha256};
 pub use lthash::{LTHASH_STATE_SIZE, LtHash};

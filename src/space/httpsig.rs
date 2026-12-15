@@ -30,6 +30,40 @@ pub struct CredentialSigHeaders {
     pub signature: String,
 }
 
+/// HTTP authentication scheme carrying a Space Credential JWT.
+pub const CREDENTIAL_AUTH_SCHEME: &str = "Atproto-Space-Credential";
+
+/// Return the credential JWT from an `Authorization` value using
+/// [`CREDENTIAL_AUTH_SCHEME`]. Authentication schemes are case-insensitive
+/// (RFC 9110 §11.1), and one or more spaces separate the scheme from its token.
+pub(crate) fn strip_credential_scheme(authorization: &str) -> Option<&str> {
+    let (scheme, rest) = authorization.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case(CREDENTIAL_AUTH_SCHEME) {
+        return None;
+    }
+    let token = rest.trim_start_matches(' ');
+    (!token.is_empty()).then_some(token)
+}
+
+/// Return the combined value of a Dictionary Structured Field such as
+/// `Signature-Input`, `Signature` or `Accept-Signature`. A field may be split
+/// across several field lines, which are joined with `", "` before parsing
+/// (RFC 9651 §4.2, RFC 9110 §5.3); empty lines are ignored. Returns `Ok(None)`
+/// if the field is absent or every line is empty.
+pub(crate) fn dictionary_header(
+    headers: &http::HeaderMap,
+    name: &str,
+) -> Result<Option<String>, http::header::ToStrError> {
+    let mut lines = Vec::new();
+    for value in headers.get_all(name) {
+        let line = value.to_str()?.trim_matches([' ', '\t']);
+        if !line.is_empty() {
+            lines.push(line);
+        }
+    }
+    Ok((!lines.is_empty()).then(|| lines.join(", ")))
+}
+
 /// The exact covered component list for Space Credential PoP:
 /// `("authorization" "atproto-space-audience")` with zero component parameters.
 pub(crate) fn credential_components() -> Vec<Item> {
@@ -440,5 +474,86 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn strip_credential_scheme_is_case_insensitive() {
+        for (input, want) in [
+            ("Atproto-Space-Credential abc", "abc"),
+            ("atproto-space-credential abc", "abc"),
+            ("ATPROTO-SPACE-CREDENTIAL abc", "abc"),
+            ("Atproto-Space-Credential   abc", "abc"),
+        ] {
+            assert_eq!(strip_credential_scheme(input), Some(want), "{input}");
+        }
+        for input in [
+            "",
+            "Atproto-Space-Credential",
+            "Atproto-Space-Credential ",
+            "Atproto-Space-Credentialabc",
+            "Atproto-Space-CredentialX abc",
+            "Bearer abc",
+            " Atproto-Space-Credential abc",
+        ] {
+            assert_eq!(strip_credential_scheme(input), None, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn dictionary_header_joins_field_lines() {
+        let mut h = http::HeaderMap::new();
+        assert_eq!(dictionary_header(&h, "signature").unwrap(), None);
+
+        h.append("signature", http::HeaderValue::from_static(""));
+        assert_eq!(dictionary_header(&h, "signature").unwrap(), None);
+
+        h.append("signature", http::HeaderValue::from_static("a=:AA==:"));
+        h.append("signature", http::HeaderValue::from_static(""));
+        h.append("signature", http::HeaderValue::from_static("b=:AQ==:, c=1"));
+        assert_eq!(
+            dictionary_header(&h, "signature").unwrap().as_deref(),
+            Some("a=:AA==:, b=:AQ==:, c=1")
+        );
+
+        h.append(
+            "signature",
+            http::HeaderValue::from_bytes(b"d=\"\xff\"").unwrap(),
+        );
+        assert!(dictionary_header(&h, "signature").is_err());
+    }
+
+    #[test]
+    fn credential_signature_found_across_field_lines() {
+        let kp = P256SigningKey::generate();
+        let aud: Did = "did:plc:bob0000000000000000000000".parse().unwrap();
+        let auth = "atproto-space-credential eyJ.eyJ.sig";
+        let h = sign_credential_request(auth, &aud, &kp).unwrap();
+        let kid = kp.public_key().did_key();
+
+        let mut map = http::HeaderMap::new();
+        for (name, value) in [
+            (
+                "signature-input",
+                r#"other=("@method");tag="something-else""#,
+            ),
+            ("signature-input", h.signature_input.as_str()),
+            ("signature", "other=:AAAA:"),
+            ("signature", h.signature.as_str()),
+        ] {
+            map.append(name, http::HeaderValue::from_str(value).unwrap());
+        }
+        let input = dictionary_header(&map, "signature-input").unwrap().unwrap();
+        let sig = dictionary_header(&map, "signature").unwrap().unwrap();
+        verify_credential_request(auth, aud.as_str(), &aud, &input, &sig, &kid).unwrap();
+
+        // The same tag on a second line is ambiguous.
+        map.append(
+            "signature-input",
+            http::HeaderValue::from_static(
+                r#"sig2=("authorization" "atproto-space-audience");tag="atproto-space-credential""#,
+            ),
+        );
+        let input = dictionary_header(&map, "signature-input").unwrap().unwrap();
+        assert!(verify_credential_request(auth, aud.as_str(), &aud, &input, &sig, &kid).is_err());
     }
 }

@@ -28,7 +28,7 @@ use crate::outbound::{self, AddressPolicy};
 use crate::space::SpaceError;
 use crate::space::archive::{RepoStarRecord, read_repo_star};
 use crate::space::credential::{create_client_attestation, now_sec, space_host_aud};
-use crate::space::httpsig::sign_credential_request;
+use crate::space::httpsig::{CREDENTIAL_AUTH_SCHEME, dictionary_header, sign_credential_request};
 use crate::space::kem::encapsulate_mac_key;
 use crate::space::mac::{
     COMMIT_MAC_HEADER, MacProfile, RECORD_MAC_HEADER, SpaceCommit, format_mac_request,
@@ -449,7 +449,7 @@ impl<R: IdentityResolver> SpaceReader<R> {
         audience: &Did,
         accept_signature: Option<&str>,
     ) -> Result<HeaderMap, SpaceError> {
-        let auth_val = format!("Atproto-Space-Credential {}", cred.credential);
+        let auth_val = format!("{CREDENTIAL_AUTH_SCHEME} {}", cred.credential);
         let pop = sign_credential_request(&auth_val, audience, &cred.key)?;
 
         let mut map = HeaderMap::new();
@@ -540,9 +540,9 @@ impl<R: IdentityResolver> SpaceReader<R> {
                         let cid: Cid = out.cid.parse().map_err(|e| {
                             SpaceError::ContentIntegrity(format!("invalid record CID: {e}"))
                         })?;
-                        let covered = get_header_str(&resp_headers, RECORD_MAC_HEADER)?;
-                        let sig_in = get_header_str(&resp_headers, "signature-input")?;
-                        let sig = get_header_str(&resp_headers, "signature")?;
+                        let covered = &get_dict_header(&resp_headers, RECORD_MAC_HEADER)?;
+                        let sig_in = &get_dict_header(&resp_headers, "signature-input")?;
+                        let sig = &get_dict_header(&resp_headers, "signature")?;
 
                         match verify_record_mac_and_value(
                             &expected_uri,
@@ -682,9 +682,9 @@ impl<R: IdentityResolver> SpaceReader<R> {
                                 commit.repo, commit.space
                             )));
                         }
-                        let covered = get_header_str(&resp_headers, COMMIT_MAC_HEADER)?;
-                        let sig_in = get_header_str(&resp_headers, "signature-input")?;
-                        let sig = get_header_str(&resp_headers, "signature")?;
+                        let covered = &get_dict_header(&resp_headers, COMMIT_MAC_HEADER)?;
+                        let sig_in = &get_dict_header(&resp_headers, "signature-input")?;
+                        let sig = &get_dict_header(&resp_headers, "signature")?;
                         match verify_commit_mac(&commit, covered, sig_in, sig, &key_share, &secret)
                         {
                             Ok(()) => return Ok(commit),
@@ -746,9 +746,9 @@ impl<R: IdentityResolver> SpaceReader<R> {
                             last_mac.into_inner().ok().flatten().ok_or_else(|| {
                                 SpaceError::InvalidMac("missing MAC state".into())
                             })?;
-                        let covered = get_header_str(&resp_headers, COMMIT_MAC_HEADER)?;
-                        let sig_in = get_header_str(&resp_headers, "signature-input")?;
-                        let sig = get_header_str(&resp_headers, "signature")?;
+                        let covered = &get_dict_header(&resp_headers, COMMIT_MAC_HEADER)?;
+                        let sig_in = &get_dict_header(&resp_headers, "signature-input")?;
+                        let sig = &get_dict_header(&resp_headers, "signature")?;
                         let authed_commit = match verify_and_parse_commit_mac(
                             space, repo, covered, sig_in, sig, &key_share, &secret,
                         ) {
@@ -848,9 +848,9 @@ impl<R: IdentityResolver> SpaceReader<R> {
                                 commit.repo, commit.space
                             )));
                         }
-                        let covered = get_header_str(&resp_headers, COMMIT_MAC_HEADER)?;
-                        let sig_in = get_header_str(&resp_headers, "signature-input")?;
-                        let sig = get_header_str(&resp_headers, "signature")?;
+                        let covered = &get_dict_header(&resp_headers, COMMIT_MAC_HEADER)?;
+                        let sig_in = &get_dict_header(&resp_headers, "signature-input")?;
+                        let sig = &get_dict_header(&resp_headers, "signature")?;
                         match verify_commit_mac(&commit, covered, sig_in, sig, &key_share, &secret)
                         {
                             Ok(()) => {
@@ -1075,19 +1075,12 @@ fn peek_jwt_timing(jwt: &str) -> Result<(i64, i64), SpaceError> {
     Ok((t.iat, t.exp))
 }
 
-fn get_header_str<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, SpaceError> {
-    let mut all = headers.get_all(name).iter();
-    let first = all
-        .next()
-        .ok_or_else(|| SpaceError::InvalidMac(format!("missing response header {name:?}")))?;
-    if all.next().is_some() {
-        return Err(SpaceError::InvalidMac(format!(
-            "duplicate response header {name:?}"
-        )));
-    }
-    first
-        .to_str()
-        .map_err(|e| SpaceError::InvalidMac(format!("non-ASCII header {name:?}: {e}")))
+/// Read a Dictionary Structured Field response header (`Signature-Input`,
+/// `Signature`, or a covered MAC header), joining split field lines.
+fn get_dict_header(headers: &HeaderMap, name: &str) -> Result<String, SpaceError> {
+    dictionary_header(headers, name)
+        .map_err(|e| SpaceError::InvalidMac(format!("non-ASCII header {name:?}: {e}")))?
+        .ok_or_else(|| SpaceError::InvalidMac(format!("missing response header {name:?}")))
 }
 
 fn is_auth_error(err: &crate::xrpc::Error) -> bool {
@@ -1099,5 +1092,70 @@ fn xrpc_err(msg: String) -> crate::xrpc::Error {
         status: 0,
         error: "SpaceHookError".into(),
         message: msg,
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable
+)]
+mod tests {
+    use super::*;
+    use crate::space::COMMIT_VERSION;
+    use crate::space::kem::decapsulate_mac_key;
+    use crate::space::mac::{parse_mac_request, sign_commit_mac};
+
+    // A Commit MAC response whose dictionary headers arrive split across
+    // field lines (and with an intermediary's extra signature) still verifies.
+    #[test]
+    fn commit_mac_response_headers_across_field_lines() {
+        let kem = P256SigningKey::generate();
+        let (key_share, sender_secret) = encapsulate_mac_key(kem.p256_public_key()).unwrap();
+        let accept = format_mac_request(MacProfile::Commit, &key_share);
+        let req = parse_mac_request(&accept, MacProfile::Commit)
+            .unwrap()
+            .unwrap();
+        let recip_secret = decapsulate_mac_key(&kem, &req.key_share).unwrap();
+        let commit = SpaceCommit {
+            ver: COMMIT_VERSION,
+            repo: "did:plc:bob0000000000000000000000".parse().unwrap(),
+            space: SpaceRef::parse(
+                "at:space/did:plc:alice00000000000000000000/org.example.forum/self",
+            )
+            .unwrap(),
+            rev: "3l7k2xyz56742".parse().unwrap(),
+            data: [7; 32],
+        };
+        let hdrs = sign_commit_mac(&commit, &req, &recip_secret);
+
+        let (first, rest) = hdrs.covered_header_value.split_once(", ").unwrap();
+        let mut map = HeaderMap::new();
+        for (name, value) in [
+            (COMMIT_MAC_HEADER, first),
+            (COMMIT_MAC_HEADER, rest),
+            ("signature-input", hdrs.signature_input.as_str()),
+            ("signature-input", r#"proxy=("@status");tag="proxy""#),
+            ("signature", hdrs.signature.as_str()),
+            ("signature", "proxy=:AAAA:"),
+        ] {
+            map.append(
+                HeaderName::from_static(name),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+
+        let covered = get_dict_header(&map, COMMIT_MAC_HEADER).unwrap();
+        assert_eq!(covered, hdrs.covered_header_value);
+        let sig_in = get_dict_header(&map, "signature-input").unwrap();
+        let sig = get_dict_header(&map, "signature").unwrap();
+        verify_commit_mac(&commit, &covered, &sig_in, &sig, &key_share, &sender_secret).unwrap();
+
+        assert!(matches!(
+            get_dict_header(&map, RECORD_MAC_HEADER),
+            Err(SpaceError::InvalidMac(_))
+        ));
     }
 }

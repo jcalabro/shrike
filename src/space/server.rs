@@ -26,7 +26,9 @@ use crate::crypto::P256SigningKey;
 use crate::identity::IdentityResolver;
 use crate::service_auth::{BoxFuture, ServiceJwtClaims};
 use crate::space::credential::{now_sec, verify_space_credential};
-use crate::space::httpsig::verify_credential_request;
+use crate::space::httpsig::{
+    dictionary_header, strip_credential_scheme, verify_credential_request,
+};
 use crate::space::kem::{ct_eq, decapsulate_mac_key};
 use crate::space::mac::{
     MacProfile, MacResponseHeaders, SpaceCommit, parse_mac_request, sign_commit_mac,
@@ -34,8 +36,6 @@ use crate::space::mac::{
 };
 use crate::syntax::{AtUri, Did, SpaceRef};
 use crate::xrpc_server::{AuthContext, AuthVerifier, Output, ServerError};
-
-const CREDENTIAL_AUTH_PREFIX: &str = "Atproto-Space-Credential ";
 
 /// Verified Space Credential identity exposed in [`RequestContext::auth`].
 ///
@@ -148,7 +148,7 @@ impl<R: IdentityResolver + 'static> AuthVerifier for SpaceCredentialAuth<R> {
                 ServerError::auth_required("missing Authorization header")
                     .with_name("AuthenticationRequired")
             })?;
-            let jwt = auth.strip_prefix(CREDENTIAL_AUTH_PREFIX).ok_or_else(|| {
+            let jwt = strip_credential_scheme(auth).ok_or_else(|| {
                 ServerError::auth_required("expected Atproto-Space-Credential auth scheme")
                     .with_name("InvalidToken")
             })?;
@@ -158,13 +158,8 @@ impl<R: IdentityResolver + 'static> AuthVerifier for SpaceCredentialAuth<R> {
                     ServerError::auth_required("missing Atproto-Space-Audience header")
                         .with_name("InvalidToken")
                 })?;
-            let sig_input = single_header(&ctx.headers, "signature-input").ok_or_else(|| {
-                ServerError::auth_required("missing Signature-Input header")
-                    .with_name("InvalidToken")
-            })?;
-            let sig = single_header(&ctx.headers, "signature").ok_or_else(|| {
-                ServerError::auth_required("missing Signature header").with_name("InvalidToken")
-            })?;
+            let sig_input = required_dictionary_header(&ctx.headers, "Signature-Input")?;
+            let sig = required_dictionary_header(&ctx.headers, "Signature")?;
 
             // Validate `?space=` strictly when present (reject duplicate or malformed values).
             let space_params = ctx.params.get_all("space");
@@ -196,8 +191,8 @@ impl<R: IdentityResolver + 'static> AuthVerifier for SpaceCredentialAuth<R> {
                 auth,
                 audience,
                 &self.server_did,
-                sig_input,
-                sig,
+                &sig_input,
+                &sig,
                 &verified.credential_key_did_key,
             )
             .map_err(|e| ServerError::auth_required(e.to_string()).with_name("InvalidSignature"))?;
@@ -231,10 +226,10 @@ impl MacResponseSigner {
         commit: &SpaceCommit,
         output: Output,
     ) -> Result<Output, ServerError> {
-        let Some(accept) = single_header(req_headers, "accept-signature") else {
+        let Some(accept) = accept_signature(req_headers)? else {
             return Ok(output.with_header(VARY, HeaderValue::from_static("Accept-Signature")));
         };
-        let Some(req) = parse_mac_request(accept, MacProfile::Commit)
+        let Some(req) = parse_mac_request(&accept, MacProfile::Commit)
             .map_err(|e| ServerError::invalid_request(e.to_string()))?
         else {
             return Ok(output.with_header(VARY, HeaderValue::from_static("Accept-Signature")));
@@ -254,10 +249,10 @@ impl MacResponseSigner {
         cid: &Cid,
         output: Output,
     ) -> Result<Output, ServerError> {
-        let Some(accept) = single_header(req_headers, "accept-signature") else {
+        let Some(accept) = accept_signature(req_headers)? else {
             return Ok(output.with_header(VARY, HeaderValue::from_static("Accept-Signature")));
         };
-        let Some(req) = parse_mac_request(accept, MacProfile::Record)
+        let Some(req) = parse_mac_request(&accept, MacProfile::Record)
             .map_err(|e| ServerError::invalid_request(e.to_string()))?
         else {
             return Ok(output.with_header(VARY, HeaderValue::from_static("Accept-Signature")));
@@ -373,6 +368,22 @@ pub fn verify_managed_space_caller(
         ));
     }
     Ok(())
+}
+
+fn required_dictionary_header(headers: &HeaderMap, name: &str) -> Result<String, ServerError> {
+    dictionary_header(headers, name)
+        .map_err(|e| {
+            ServerError::auth_required(format!("invalid {name} header: {e}"))
+                .with_name("InvalidToken")
+        })?
+        .ok_or_else(|| {
+            ServerError::auth_required(format!("missing {name} header")).with_name("InvalidToken")
+        })
+}
+
+fn accept_signature(headers: &HeaderMap) -> Result<Option<String>, ServerError> {
+    dictionary_header(headers, "accept-signature")
+        .map_err(|e| ServerError::invalid_request(format!("invalid Accept-Signature header: {e}")))
 }
 
 fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
