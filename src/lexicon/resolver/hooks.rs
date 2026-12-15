@@ -191,6 +191,8 @@ struct TtlMap<K, V> {
     map: HashMap<K, (V, Instant)>,
     ttl: Duration,
     capacity: usize,
+    #[cfg(test)]
+    clock: Option<Instant>,
 }
 
 impl<K: Hash + Eq + Clone, V: Clone> TtlMap<K, V> {
@@ -199,12 +201,34 @@ impl<K: Hash + Eq + Clone, V: Clone> TtlMap<K, V> {
             map: HashMap::new(),
             ttl,
             capacity,
+            #[cfg(test)]
+            clock: None,
         }
     }
 
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(now) = self.clock {
+            return now;
+        }
+        Instant::now()
+    }
+
+    #[cfg(test)]
+    fn set_clock(&mut self, now: Instant) {
+        self.clock = Some(now);
+    }
+
+    #[cfg(test)]
+    fn advance_clock(&mut self, delta: Duration) {
+        let base = self.now();
+        self.clock = Some(base + delta);
+    }
+
     fn get(&mut self, key: &K) -> Option<V> {
+        let now = self.now();
         let (value, expires) = self.map.get(key)?;
-        if *expires > Instant::now() {
+        if *expires > now {
             return Some(value.clone());
         }
         self.map.remove(key);
@@ -215,7 +239,7 @@ impl<K: Hash + Eq + Clone, V: Clone> TtlMap<K, V> {
         if self.capacity == 0 || self.ttl.is_zero() {
             return;
         }
-        let now = Instant::now();
+        let now = self.now();
         if self.map.len() >= self.capacity && !self.map.contains_key(&key) {
             self.map.retain(|_, (_, expires)| *expires > now);
             if self.map.len() >= self.capacity
@@ -243,20 +267,26 @@ mod tests {
 
     #[test]
     fn ttl_map_expires_entries() {
+        let t0 = Instant::now();
         let mut m = TtlMap::new(Duration::from_millis(30), 10);
+        m.set_clock(t0);
         m.insert("a", 1);
         assert_eq!(m.get(&"a"), Some(1));
-        std::thread::sleep(Duration::from_millis(40));
+        m.advance_clock(Duration::from_millis(29));
+        assert_eq!(m.get(&"a"), Some(1));
+        m.advance_clock(Duration::from_millis(1));
         assert_eq!(m.get(&"a"), None);
         assert!(m.map.is_empty(), "expired entry is dropped on read");
     }
 
     #[test]
     fn ttl_map_is_bounded_and_evicts_soonest_expiry() {
+        let t0 = Instant::now();
         let mut m = TtlMap::new(Duration::from_secs(60), 3);
+        m.set_clock(t0);
         for i in 0..3 {
             m.insert(i, i);
-            std::thread::sleep(Duration::from_millis(2));
+            m.advance_clock(Duration::from_millis(2));
         }
         m.insert(3, 3);
         assert_eq!(m.map.len(), 3);
@@ -272,9 +302,11 @@ mod tests {
 
     #[test]
     fn ttl_map_prefers_evicting_expired_entries() {
+        let t0 = Instant::now();
         let mut m = TtlMap::new(Duration::from_millis(20), 2);
+        m.set_clock(t0);
         m.insert("old", 0);
-        std::thread::sleep(Duration::from_millis(30));
+        m.advance_clock(Duration::from_millis(30));
         m.ttl = Duration::from_secs(60);
         m.insert("fresh", 1);
         m.insert("new", 2);
@@ -321,17 +353,18 @@ mod tests {
     #[tokio::test]
     async fn memory_cache_does_not_refresh_hits() {
         let cache = MemoryLexiconCache::new().with_authority_ttl(Duration::from_millis(30));
+        lock(&cache.authorities).set_clock(Instant::now());
         let nsid = Nsid::try_from("com.example.thing").unwrap();
         let did = Did::try_from("did:plc:z72i7hdynmk6r22z27h6tvur").unwrap();
         cache
             .on_resolve_authority_result(&nsid, &did, ResolutionSource::Network)
             .await;
-        std::thread::sleep(Duration::from_millis(20));
+        lock(&cache.authorities).advance_clock(Duration::from_millis(20));
         // A hook-sourced result (the cache's own hit) must not extend the TTL.
         cache
             .on_resolve_authority_result(&nsid, &did, ResolutionSource::Hook)
             .await;
-        std::thread::sleep(Duration::from_millis(20));
+        lock(&cache.authorities).advance_clock(Duration::from_millis(20));
         assert_eq!(cache.on_resolve_authority(&nsid).await, None);
     }
 }

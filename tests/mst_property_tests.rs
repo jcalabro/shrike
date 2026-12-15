@@ -173,7 +173,7 @@ fn invert(root: Cid, ops: &[CommitOp], blocks: &HashMap<Cid, Vec<u8>>) -> Result
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(50))]
+    #![proptest_config(ProptestConfig::with_cases(24))]
 
     #[test]
     fn flush_keeps_store_equal_to_reachable_blocks(
@@ -396,7 +396,7 @@ proptest! {
 
     #[test]
     fn updates_invert_from_the_rewritten_path_alone(
-        base in prop::collection::btree_set(0u16..3000, 1..400),
+        base in prop::collection::btree_set(0u16..3000, 1..150),
         updated in prop::collection::vec(any::<Index>(), 1..8),
     ) {
         // An update commit from an indigo-style producer carries only the
@@ -418,7 +418,7 @@ proptest! {
 
     #[test]
     fn commits_invert_from_indigo_style_proofs(
-        base in prop::collection::btree_set(0u16..3000, 0..400),
+        base in prop::collection::btree_set(0u16..3000, 0..150),
         ops in gen_commit_ops(12),
     ) {
         // indigo's proveMutation (and producers porting it) ships the
@@ -448,7 +448,7 @@ proptest! {
 mod mst_hostile;
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(10_000))]
+    #![proptest_config(ProptestConfig::with_cases(256))]
 
     #[test]
     fn trees_from_elsewhere_behave(

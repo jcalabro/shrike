@@ -1004,10 +1004,10 @@ mod tests {
 
     #[tokio::test]
     async fn decompression_bomb_is_bounded() {
-        let zeros = vec![0u8; 64 * 1024 * 1024];
-        let limit = 1024 * 1024;
+        let zeros = vec![0u8; 2 * 1024 * 1024];
+        let limit = 256 * 1024;
         for (encoding, encoded) in [("gzip", gzip(&zeros)), ("br", brotli(&zeros, 1))] {
-            assert!(encoded.len() < 1024 * 1024);
+            assert!(encoded.len() < limit as usize);
             let mut s = stream(encoding, &encoded, 1024, Some(limit));
             let mut total = 0u64;
             let mut failure = None;

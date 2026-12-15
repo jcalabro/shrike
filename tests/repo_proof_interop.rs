@@ -96,21 +96,25 @@ fn generated_proofs_match_reference() {
     let col = Nsid::try_from(v.collection.as_str()).unwrap();
     let did = Did::try_from(v.repo_did.as_str()).unwrap();
     let key = P256SigningKey::generate();
+    let mut repos: std::collections::HashMap<usize, (Repo, Cid)> = std::collections::HashMap::new();
     let mut checked = 0;
     for case in v.cases.iter().filter(|c| c.name.ends_with("/ok")) {
-        let mut repo = Repo::new(did.clone(), TidClock::new(0).unwrap());
-        for i in 0..case.fill {
-            let rkey = rkey_for(i);
-            repo.create(
-                &col,
-                &RecordKey::try_from(rkey.as_str()).unwrap(),
-                &record_for(&rkey),
-            )
-            .unwrap();
-        }
-        let commit = repo.commit(&key).unwrap().commit;
+        let (repo, data_cid) = repos.entry(case.fill).or_insert_with(|| {
+            let mut repo = Repo::new(did.clone(), TidClock::new(0).unwrap());
+            for i in 0..case.fill {
+                let rkey = rkey_for(i);
+                repo.create(
+                    &col,
+                    &RecordKey::try_from(rkey.as_str()).unwrap(),
+                    &record_for(&rkey),
+                )
+                .unwrap();
+            }
+            let commit = repo.commit(&key).unwrap().commit;
+            (repo, commit.data)
+        });
         assert_eq!(
-            commit.data.to_string(),
+            data_cid.to_string(),
             case.data_cid,
             "{}: MST root",
             case.name

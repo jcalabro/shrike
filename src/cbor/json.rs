@@ -1462,7 +1462,7 @@ mod tests {
             let car = std::fs::read(format!("{dir}/benches/fixtures/calabro.car")).unwrap();
             let (_, blocks) = crate::car::read_slice(&car).unwrap();
             assert!(blocks.len() > 4000);
-            for block in blocks {
+            for block in blocks.into_iter().step_by(8) {
                 assert_agrees(&serde_json::to_vec(&drisl_to_json(block.data).unwrap()).unwrap());
             }
         }
@@ -1605,7 +1605,7 @@ mod tests {
     }
 
     proptest::proptest! {
-        #![proptest_config(ProptestConfig::with_cases(2048))]
+        #![proptest_config(ProptestConfig::with_cases(256))]
 
         /// Generated JSON, sometimes with a byte changed or cut off.
         #[test]

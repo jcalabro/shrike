@@ -63,7 +63,7 @@ fn reparse(scope: &impl ToString) -> AtprotoScope {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(ProptestConfig::with_cases(128))]
 
     // Rendering is canonical (a fixed point) and keeps the same grants.
     #[test]

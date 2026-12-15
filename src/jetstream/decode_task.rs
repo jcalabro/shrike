@@ -86,7 +86,7 @@ impl Drop for StopOnDrop {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     #[test]
     fn works_without_a_tokio_runtime() {
@@ -140,13 +140,11 @@ mod tests {
     #[tokio::test]
     async fn dropping_the_future_stops_running_work() {
         let (started, start) = tokio::sync::oneshot::channel();
+        let (dropped_tx, dropped_rx) = std::sync::mpsc::channel();
         let (done, finished) = std::sync::mpsc::channel();
         let mut task = Box::pin(run(move |stop| {
             started.send(()).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while !stop.is_cancelled() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            dropped_rx.recv_timeout(Duration::from_secs(3)).unwrap();
             done.send(stop.is_cancelled()).unwrap();
             Ok(())
         }));
@@ -155,6 +153,7 @@ mod tests {
             _ = &mut task => panic!("work finished before cancellation"),
         }
         drop(task);
+        dropped_tx.send(()).unwrap();
         assert!(finished.recv_timeout(Duration::from_secs(3)).unwrap());
     }
 }

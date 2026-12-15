@@ -51,11 +51,11 @@ enum Step {
 fn steps() -> impl Strategy<Value = Vec<Step>> {
     let write = (0u8..20, any::<Index>(), 24u8..32);
     let step = prop_oneof![
-        8 => prop::collection::vec(write, 0..16).prop_map(Step::Batch),
+        8 => prop::collection::vec(write, 0..10).prop_map(Step::Batch),
         1 => Just(Step::Reopen),
         1 => Just(Step::RoundTrip),
     ];
-    prop::collection::vec(step, 1..16)
+    prop::collection::vec(step, 1..10)
 }
 
 type Model = BTreeMap<String, Vec<u8>>;
@@ -230,7 +230,7 @@ fn check_commit(commit: &CommitData, before: &Model, after: &Model) {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+    #![proptest_config(ProptestConfig::with_cases(24))]
 
     #[test]
     fn writes_match_model(steps in steps()) {

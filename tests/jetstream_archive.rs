@@ -1496,16 +1496,16 @@ async fn sparse_block_mapping_can_progress_while_an_earlier_block_decodes() {
         Arc,
         atomic::{AtomicBool, Ordering},
     };
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     let t = Scripted::new();
     t.push("block:0", Resp::ok(200, block_frame(&[row(1)])));
     t.push("block:1", Resp::ok(200, block_frame(&[row(2)])));
     let c = client(t);
     let mut seg = whole_segment("s0.jss", "0000000000000000".into());
     seg.mode = SegmentMode::Blocks(vec![BlockSpan { first: 0, last: 1 }]);
-    let later_started = Arc::new(AtomicBool::new(false));
+    let overlap = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
     let observed_overlap = Arc::new(AtomicBool::new(false));
-    let started = later_started.clone();
+    let gate = overlap.clone();
     let observed = observed_overlap.clone();
     let out = shrike::jetstream::download_segment_mapped(
         &c,
@@ -1515,14 +1515,17 @@ async fn sparse_block_mapping_can_progress_while_an_earlier_block_decodes() {
         &Filter::new(),
         &CancelToken::new(),
         move |event| {
+            let (lock, cvar) = &*gate;
             if event.seq == 1 {
-                let deadline = Instant::now() + Duration::from_secs(2);
-                while !started.load(Ordering::Acquire) && Instant::now() < deadline {
-                    std::thread::yield_now();
-                }
-                observed.store(started.load(Ordering::Acquire), Ordering::Release);
+                let mut started = lock.lock().unwrap();
+                let (guard, _) = cvar
+                    .wait_timeout_while(started, Duration::from_secs(2), |s| !*s)
+                    .unwrap();
+                started = guard;
+                observed.store(*started, Ordering::Release);
             } else {
-                started.store(true, Ordering::Release);
+                *lock.lock().unwrap() = true;
+                cvar.notify_all();
             }
             event.seq
         },

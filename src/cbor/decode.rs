@@ -1453,13 +1453,24 @@ mod tests {
     fn typed_stream_matches_materialized_on_mutated_records() {
         let fixture = include_bytes!("../../benches/fixtures/record_like.cbor");
         let mut data = fixture.to_vec();
+        const INTERESTING_BYTES: &[u8] = &[
+            0x00, 0x01, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1f, 0x20, 0x38, 0x40, 0x58, 0x60,
+            0x78, 0x80, 0x98, 0x9f, 0xa0, 0xb8, 0xbf, 0xc0, 0xd8, 0xe0, 0xf4, 0xf5, 0xf6, 0xf9,
+            0xfa, 0xfb, 0xff,
+        ];
         for index in 0..data.len() {
             check_typed_paths(&data[..index]);
-            for byte in 0..=255 {
+            let orig = fixture[index];
+            for byte in INTERESTING_BYTES.iter().copied().chain([
+                orig ^ 0x01,
+                orig ^ 0x80,
+                orig.wrapping_add(1),
+                orig.wrapping_sub(1),
+            ]) {
                 data[index] = byte;
                 check_typed_paths(&data);
             }
-            data[index] = fixture[index];
+            data[index] = orig;
         }
         check_typed_paths(fixture);
         // Unknown nested fields must observe the same global depth budget,

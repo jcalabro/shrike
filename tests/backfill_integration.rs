@@ -71,7 +71,11 @@ fn boundary_truncate_car(car: &[u8]) -> Vec<u8> {
 }
 
 fn no_retry_sync_client(url: &str) -> Arc<SyncClient> {
-    let xc = XrpcClient::new(url).with_retry_policy(RetryPolicy {
+    no_retry_sync_client_with_http(url, reqwest::Client::new())
+}
+
+fn no_retry_sync_client_with_http(url: &str, http: reqwest::Client) -> Arc<SyncClient> {
+    let xc = XrpcClient::with_http_client(url, http).with_retry_policy(RetryPolicy {
         max_retries: 0,
         ..RetryPolicy::default()
     });
@@ -98,11 +102,23 @@ struct MemStoreInner {
 struct MemStore {
     inner: Arc<Mutex<MemStoreInner>>,
     on_complete_notify: Arc<Notify>,
+    lookup_count: Arc<AtomicUsize>,
+    on_lookup_notify: Arc<Notify>,
 }
 
 impl MemStore {
     fn new() -> Self {
         Self::default()
+    }
+
+    async fn wait_for_lookups(&self, target: usize) {
+        loop {
+            let notified = self.on_lookup_notify.notified();
+            if self.lookup_count.load(Ordering::SeqCst) >= target {
+                return;
+            }
+            notified.await;
+        }
     }
 
     fn seed_did(&self, did: Did, state: State, active: bool) {
@@ -128,10 +144,14 @@ impl MemStore {
 impl Store for MemStore {
     async fn lookup(&self, dids: &[Did]) -> Result<Vec<StoreEntry>, BoxError> {
         let g = self.inner.lock().unwrap();
-        Ok(dids
+        let out = dids
             .iter()
             .map(|d| g.state.get(d).copied().unwrap_or_default())
-            .collect())
+            .collect();
+        drop(g);
+        self.lookup_count.fetch_add(1, Ordering::SeqCst);
+        self.on_lookup_notify.notify_waiters();
+        Ok(out)
     }
 
     async fn on_discover(&self, host: &str, entries: &[ListReposEntry]) -> Result<(), BoxError> {
@@ -260,7 +280,7 @@ impl Store for MemStore {
 struct RecordingHandler {
     handled: Mutex<Vec<Did>>,
     fail: AtomicBool,
-    delay: Duration,
+    wait_lookups: Option<(Arc<MemStore>, usize)>,
 }
 
 impl RecordingHandler {
@@ -268,15 +288,15 @@ impl RecordingHandler {
         Arc::new(Self {
             handled: Mutex::new(Vec::new()),
             fail: AtomicBool::new(false),
-            delay: Duration::ZERO,
+            wait_lookups: None,
         })
     }
 
-    fn with_delay(delay: Duration) -> Arc<Self> {
+    fn wait_for_lookups(store: Arc<MemStore>, target: usize) -> Arc<Self> {
         Arc::new(Self {
             handled: Mutex::new(Vec::new()),
             fail: AtomicBool::new(false),
-            delay,
+            wait_lookups: Some((store, target)),
         })
     }
 }
@@ -284,8 +304,8 @@ impl RecordingHandler {
 #[async_trait]
 impl Handler for RecordingHandler {
     async fn handle_repo(&self, did: &Did, _repo: &Repo, _commit: &Commit) -> Result<(), BoxError> {
-        if !self.delay.is_zero() {
-            tokio::time::sleep(self.delay).await;
+        if let Some((store, target)) = &self.wait_lookups {
+            store.wait_for_lookups(*target).await;
         }
         if self.fail.load(Ordering::SeqCst) {
             return Err("handler rejected repo".into());
@@ -416,11 +436,12 @@ async fn spawn_simple_pds(entries: Vec<SimplePdsEntry>, page_size: usize) -> Str
 }
 
 fn map_builder(host_urls: HashMap<String, String>) -> HostClientBuilder {
+    let http = reqwest::Client::new();
     Arc::new(move |hostname: &str| {
         let url = host_urls
             .get(hostname)
             .ok_or_else(|| format!("unknown test host {hostname}"))?;
-        Ok(no_retry_sync_client(url))
+        Ok(no_retry_sync_client_with_http(url, http.clone()))
     })
 }
 
@@ -735,8 +756,8 @@ async fn transient_retry_then_succeeds_and_handler_error_fails() {
         pds_url,
     )])));
     opts.max_retries = Some(2);
-    opts.retry_base_delay = Some(Duration::from_millis(1));
-    opts.retry_max_delay = Some(Duration::from_millis(5));
+    opts.retry_base_delay = Some(Duration::ZERO);
+    opts.retry_max_delay = Some(Duration::ZERO);
 
     Engine::new(opts)
         .run(CancellationToken::new())
@@ -816,7 +837,7 @@ async fn did_mismatched_car_fails_without_retry() {
         pds_url,
     )])));
     opts.max_retries = Some(3);
-    opts.retry_base_delay = Some(Duration::from_millis(1));
+    opts.retry_base_delay = Some(Duration::ZERO);
 
     Engine::new(opts)
         .run(CancellationToken::new())
@@ -880,8 +901,8 @@ async fn boundary_truncated_car_retries_and_completes() {
         pds_url,
     )])));
     opts.max_retries = Some(3);
-    opts.retry_base_delay = Some(Duration::from_millis(1));
-    opts.retry_max_delay = Some(Duration::from_millis(5));
+    opts.retry_base_delay = Some(Duration::ZERO);
+    opts.retry_max_delay = Some(Duration::ZERO);
 
     Engine::new(opts)
         .run(CancellationToken::new())
@@ -941,6 +962,8 @@ async fn oversized_car_rejected_as_repo_too_large() {
 async fn download_timeout_fails_without_retry() {
     let did = make_did("hang");
     let did_s = did.to_string();
+    let req_received = Arc::new(Notify::new());
+    let req_received_srv = Arc::clone(&req_received);
     let app = Router::new()
         .route(
             "/xrpc/com.atproto.sync.listRepos",
@@ -955,9 +978,12 @@ async fn download_timeout_fails_without_retry() {
         )
         .route(
             "/xrpc/com.atproto.sync.getRepo",
-            get(|| async {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                StatusCode::OK
+            get(move || {
+                let n = Arc::clone(&req_received_srv);
+                async move {
+                    n.notify_one();
+                    std::future::pending::<StatusCode>().await
+                }
             }),
         );
     let pds_url = spawn_router(app).await;
@@ -974,8 +1000,15 @@ async fn download_timeout_fails_without_retry() {
         "pds.example.com".into(),
         pds_url,
     )])));
-    opts.download_timeout = Some(Duration::from_millis(60));
+    opts.download_timeout = Some(Duration::from_secs(10));
     opts.max_retries = Some(3);
+
+    // Pause the Tokio clock once the hanging request reaches the server so
+    // the 10 s timeout fires immediately with zero wall-clock sleep.
+    tokio::spawn(async move {
+        req_received.notified().await;
+        tokio::time::pause();
+    });
 
     Engine::new(opts)
         .run(CancellationToken::new())
@@ -997,9 +1030,12 @@ async fn rate_limit_429_honored_and_parked_host_holds_no_slot() {
 
     let a_calls = Arc::new(AtomicUsize::new(0));
     let a_calls_clone = Arc::clone(&a_calls);
+    let a_429_sent = Arc::new(Notify::new());
+    let a_429_sent_srv = Arc::clone(&a_429_sent);
     let did_a_s = did_a.to_string();
+    let did_b_s = did_b.to_string();
 
-    // Host A returns 429 with Retry-After: 1 on first call, then 200.
+    // Host A returns 429 with Retry-After: 60 on first call, then 200.
     let app_a = Router::new()
         .route(
             "/xrpc/com.atproto.sync.listRepos",
@@ -1017,26 +1053,44 @@ async fn rate_limit_429_honored_and_parked_host_holds_no_slot() {
             get(move || {
                 let n = a_calls_clone.fetch_add(1, Ordering::SeqCst);
                 let car = car_a.clone();
+                let sent = Arc::clone(&a_429_sent_srv);
                 async move {
                     if n == 0 {
+                        sent.notify_one();
                         let mut headers = HeaderMap::new();
-                        headers.insert("retry-after", HeaderValue::from_static("1"));
+                        headers.insert("retry-after", HeaderValue::from_static("60"));
                         return (StatusCode::TOO_MANY_REQUESTS, headers).into_response();
                     }
                     (StatusCode::OK, car).into_response()
                 }
             }),
         );
+    // Gate host B's listRepos until host A has returned 429 so host A is
+    // guaranteed to hit the single download slot first and park before B runs.
+    let a_429_for_b = Arc::clone(&a_429_sent);
+    let app_b = Router::new()
+        .route(
+            "/xrpc/com.atproto.sync.listRepos",
+            get(move || {
+                let d = did_b_s.clone();
+                let wait = Arc::clone(&a_429_for_b);
+                async move {
+                    wait.notified().await;
+                    Json(json!({
+                        "repos": [{ "did": d, "head": "bafyreie5cvv4h45feadgeuwhbcutmh6t2ceseocckahdoe6uat64zmz454", "rev": "3jzfcijpj2z2a", "active": true }]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/xrpc/com.atproto.sync.getRepo",
+            get(move || {
+                let car = car_b.clone();
+                async move { (StatusCode::OK, car).into_response() }
+            }),
+        );
     let pds_a_url = spawn_router(app_a).await;
-    let pds_b_url = spawn_simple_pds(
-        vec![SimplePdsEntry {
-            did: did_b.clone(),
-            active: true,
-            car: car_b,
-        }],
-        10,
-    )
-    .await;
+    let pds_b_url = spawn_router(app_b).await;
     let relay_url = spawn_relay(vec![
         ("a.example.com", "active", 10),
         ("b.example.com", "active", 5),
@@ -1059,11 +1113,25 @@ async fn rate_limit_429_honored_and_parked_host_holds_no_slot() {
     ])));
     // Single fleet-wide download slot: host A parked on 429 must NOT block host B!
     opts.global_downloads = Some(1);
-    opts.rate_limit_max_wait = Some(Duration::from_millis(200));
-    opts.retry_base_delay = Some(Duration::from_millis(10));
+    opts.rate_limit_max_wait = Some(Duration::from_secs(60));
+    opts.retry_base_delay = Some(Duration::ZERO);
     opts.on_rate_limit_wait = Some(Arc::new(move |host, d| {
         rl_waits_clone.lock().unwrap().push((host.to_owned(), d));
     }));
+
+    // Once host B completes while host A is still parked on its 60 s Retry-After,
+    // pause the clock so host A's rate-limit wait advances immediately.
+    let store_watch = Arc::clone(&store);
+    let a_calls_watch = Arc::clone(&a_calls);
+    tokio::spawn(async move {
+        store_watch.on_complete_notify.notified().await;
+        assert_eq!(
+            a_calls_watch.load(Ordering::SeqCst),
+            1,
+            "host B must complete while host A is still parked"
+        );
+        tokio::time::pause();
+    });
 
     Engine::new(opts)
         .run(CancellationToken::new())
@@ -1107,8 +1175,9 @@ async fn cross_host_did_deduplicated_and_claim_gates_second_host_cursor() {
     .await;
 
     let store = Arc::new(MemStore::new());
-    // Slight delay in handler ensures both hosts see the shared DID concurrently.
-    let handler = RecordingHandler::with_delay(Duration::from_millis(40));
+    // Hold the winning handler until both hosts have looked up the shared DID
+    // so both hosts observe the shared DID concurrently with no sleep.
+    let handler = RecordingHandler::wait_for_lookups(Arc::clone(&store), 2);
 
     let mut opts = Options::new(
         no_retry_sync_client(&relay_url),
@@ -1198,8 +1267,8 @@ async fn final_relist_discovers_new_host_and_retries_transient_list_hosts() {
         ("a.example.com".into(), pds_a_url),
         ("b.example.com".into(), pds_b_url),
     ])));
-    opts.host_backoff_base = Some(Duration::from_millis(1));
-    opts.host_backoff_max = Some(Duration::from_millis(5));
+    opts.host_backoff_base = Some(Duration::ZERO);
+    opts.host_backoff_max = Some(Duration::ZERO);
 
     Engine::new(opts)
         .run(CancellationToken::new())
@@ -1428,6 +1497,8 @@ async fn fleet_caps_global_downloads_and_max_active_hosts() {
     let in_flight_dl = Arc::new(AtomicUsize::new(0));
     let max_dl = Arc::new(AtomicUsize::new(0));
 
+    let overlap_barrier = Arc::new(tokio::sync::Barrier::new(2));
+
     for i in 0..4 {
         let hostname = format!("pds{i}.example.com");
         let did = make_did(&format!("fleet{i}"));
@@ -1435,6 +1506,7 @@ async fn fleet_caps_global_downloads_and_max_active_hosts() {
         let did_s = did.to_string();
         let in_flight = Arc::clone(&in_flight_dl);
         let max_seen = Arc::clone(&max_dl);
+        let barrier = Arc::clone(&overlap_barrier);
 
         let app = Router::new()
             .route(
@@ -1453,11 +1525,12 @@ async fn fleet_caps_global_downloads_and_max_active_hosts() {
                 get(move || {
                     let in_flight = Arc::clone(&in_flight);
                     let max_seen = Arc::clone(&max_seen);
+                    let barrier = Arc::clone(&barrier);
                     let car = car.clone();
                     async move {
                         let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
                         max_seen.fetch_max(cur, Ordering::SeqCst);
-                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        let _ = tokio::time::timeout(Duration::from_secs(2), barrier.wait()).await;
                         in_flight.fetch_sub(1, Ordering::SeqCst);
                         (StatusCode::OK, car)
                     }

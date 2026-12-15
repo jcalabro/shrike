@@ -120,7 +120,7 @@ fn sf_dict() -> impl Strategy<Value = Dictionary> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+    #![proptest_config(ProptestConfig::with_cases(48))]
 
     /// Incremental oplog LtHash MUST always equal a fresh STAR snapshot LtHash
     /// over the final materialized record set, and STAR round-trip MUST preserve

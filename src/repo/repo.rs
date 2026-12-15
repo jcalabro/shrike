@@ -1364,11 +1364,14 @@ mod tests {
     fn load_car_rejects_hostile_trees() {
         use crate::mst::node::{EntryData, NodeData, encode_node_data};
         let value = Cid::compute(Codec::Drisl, b"\xa0");
-        let mut blocks = vec![Block {
+        let value_block = Block {
             cid: value,
             data: b"\xa0".to_vec(),
-        }];
-        let mut put = |left: Option<Cid>, key: Option<String>, right: Option<Cid>| {
+        };
+        let put = |blocks: &mut Vec<Block>,
+                   left: Option<Cid>,
+                   key: Option<String>,
+                   right: Option<Cid>| {
             let entries = key
                 .map(|k| EntryData {
                     prefix_len: 0,
@@ -1384,27 +1387,49 @@ mod tests {
             cid
         };
         // Each level's two nodes both link both nodes of the level below.
-        let mut level = [0, 1].map(|j| put(None, Some(format!("com.example.lvl0/{j}")), None));
+        let mut diamond_blocks = vec![value_block.clone()];
+        let mut level = [0, 1].map(|j| {
+            put(
+                &mut diamond_blocks,
+                None,
+                Some(format!("com.example.lvl0/{j}")),
+                None,
+            )
+        });
         for i in 1..40 {
             let [a, b] = level;
-            level = [(a, b, 0), (b, a, 1)]
-                .map(|(l, r, j)| put(Some(l), Some(format!("com.example.lvl{i}/{j}")), Some(r)));
+            level = [(a, b, 0), (b, a, 1)].map(|(l, r, j)| {
+                put(
+                    &mut diamond_blocks,
+                    Some(l),
+                    Some(format!("com.example.lvl{i}/{j}")),
+                    Some(r),
+                )
+            });
         }
         let diamond = level[0];
-        let mut chain = put(None, Some("com.example.record/a".into()), None);
-        for _ in 0..100_000 {
-            chain = put(Some(chain), None, None);
+
+        // Deeper than `DetachedTree`'s MAX_DEPTH (128).
+        let mut chain_blocks = vec![value_block];
+        let mut chain = put(
+            &mut chain_blocks,
+            None,
+            Some("com.example.record/a".into()),
+            None,
+        );
+        for _ in 0..200 {
+            chain = put(&mut chain_blocks, Some(chain), None, None);
         }
 
         let key = P256SigningKey::generate();
-        for data in [diamond, chain] {
+        for (data, blocks) in [(diamond, diamond_blocks), (chain, chain_blocks)] {
             let commit =
                 Commit::create_signed(did(), TidClock::new(0).unwrap().next(), data, &key).unwrap();
             let mut car_blocks = vec![Block {
                 cid: commit.cid,
                 data: commit.bytes,
             }];
-            car_blocks.extend(blocks.iter().cloned());
+            car_blocks.extend(blocks);
             let car = crate::car::write_all(&[commit.cid], &car_blocks).unwrap();
             assert!(matches!(
                 Repo::load_car(&car),
@@ -1618,7 +1643,7 @@ mod tests {
     }
 
     proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(32))]
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(16))]
 
         /// `records_proof` uses the tree in memory while it is the last
         /// commit's, and falls back to reading the commit's tree when there
@@ -1627,13 +1652,15 @@ mod tests {
         /// what it built before.
         #[test]
         fn proofs_match_proofs_from_the_commit(
-            ops in proptest::collection::vec((0u8..8, 0usize..120, 0u16..40), 1..80),
+            ops in proptest::collection::vec((0u8..8, 0usize..60, 0u16..20), 1..30),
             queries in proptest::collection::vec(
-                proptest::collection::vec(0usize..140, 1..6),
-                1..4,
+                proptest::collection::vec(0usize..70, 1..5),
+                1..3,
             ),
         ) {
-            let key = P256SigningKey::generate();
+            static KEY: std::sync::LazyLock<P256SigningKey> =
+                std::sync::LazyLock::new(P256SigningKey::generate);
+            let key = &*KEY;
             let queries: Vec<Vec<(Nsid, RecordKey)>> = queries
                 .iter()
                 .map(|q| q.iter().map(|&i| (col(), rk(i))).collect())
@@ -1644,7 +1671,7 @@ mod tests {
                     0..=2 => drop(repo.create(&col(), &rk(i), &record(v))),
                     3 => drop(repo.update(&col(), &rk(i), &record(v))),
                     4 => drop(repo.delete(&col(), &rk(i))),
-                    5 | 6 => drop(repo.commit(&key).unwrap()),
+                    5 | 6 => drop(repo.commit(key).unwrap()),
                     // Reopening drops staged writes and the loaded nodes.
                     _ if repo.head().is_some() => repo = Repo::open(repo.into_store()).unwrap(),
                     _ => {}

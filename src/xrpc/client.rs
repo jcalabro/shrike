@@ -1320,7 +1320,8 @@ mod tests {
     }
 
     /// Run `call` against a one-shot server, failing if it never returns.
-    async fn against<T>(
+    async fn against_with_http<T>(
+        http: reqwest::Client,
         status: u16,
         body: crate::outbound::test_server::Body,
         call: impl AsyncFnOnce(Client) -> Result<T, Error>,
@@ -1328,16 +1329,23 @@ mod tests {
         let url = crate::outbound::test_server::serve_status(status, body).await;
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            call(Client::with_retry(
-                &url,
-                RetryPolicy {
+            call(
+                Client::with_http_client(&url, http).with_retry_policy(RetryPolicy {
                     max_retries: 0,
                     ..RetryPolicy::default()
-                },
-            )),
+                }),
+            ),
         )
         .await
         .expect("body cap must apply while reading")
+    }
+
+    async fn against<T>(
+        status: u16,
+        body: crate::outbound::test_server::Body,
+        call: impl AsyncFnOnce(Client) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        against_with_http(reqwest::Client::new(), status, body, call).await
     }
 
     fn is_json_cap(err: &Error) -> bool {
@@ -1352,7 +1360,8 @@ mod tests {
         // Regression: these checked Content-Length, then let reqwest buffer the
         // whole body, so a chunked response was unbounded.
         use crate::outbound::test_server::Body::Endless;
-        let err = against(200, Endless, async |c| {
+        let http = reqwest::Client::new();
+        let err = against_with_http(http.clone(), 200, Endless, async |c| {
             c.query::<_, serde_json::Value>("com.example.q", &json!({}))
                 .await
         })
@@ -1360,7 +1369,7 @@ mod tests {
         .unwrap_err();
         assert!(is_json_cap(&err), "{err:?}");
 
-        let err = against(200, Endless, async |c| {
+        let err = against_with_http(http.clone(), 200, Endless, async |c| {
             c.procedure::<_, serde_json::Value>("com.example.p", &json!({}))
                 .await
         })
@@ -1368,7 +1377,7 @@ mod tests {
         .unwrap_err();
         assert!(is_json_cap(&err), "{err:?}");
 
-        let err = against(200, Endless, async |c| {
+        let err = against_with_http(http.clone(), 200, Endless, async |c| {
             c.procedure_raw("com.example.p", vec![1, 2, 3], "application/octet-stream")
                 .await
         })
@@ -1376,12 +1385,14 @@ mod tests {
         .unwrap_err();
         assert!(is_json_cap(&err), "{err:?}");
 
-        let err = against(200, Endless, async |c| c.create_session("a", "b").await)
-            .await
-            .unwrap_err();
+        let err = against_with_http(http.clone(), 200, Endless, async |c| {
+            c.create_session("a", "b").await
+        })
+        .await
+        .unwrap_err();
         assert!(is_json_cap(&err), "{err:?}");
 
-        let err = against(200, Endless, async |c| c.refresh_session().await)
+        let err = against_with_http(http, 200, Endless, async |c| c.refresh_session().await)
             .await
             .unwrap_err();
         assert!(is_json_cap(&err), "{err:?}");

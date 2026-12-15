@@ -261,14 +261,14 @@ async fn cursor_advances_past_silently_dropped_frames() {
     let client = Client::new(Config {
         url,
         batch_size: Some(10),
-        batch_timeout: Some(std::time::Duration::from_millis(50)),
+        batch_timeout: Some(std::time::Duration::ZERO),
         verifier: Some(Arc::new(verifier)),
         ..Config::default()
     });
 
     let mut stream = Box::pin(client.subscribe());
-    // The replay is dropped, so no batch is yielded; poll until the cursor
-    // catches up via the timeout-driven watermark flush, or the stream ends.
+    // The replay is dropped, so no batch is yielded; drive the stream until the
+    // cursor catches up via the timeout-driven watermark flush.
     let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
     loop {
         if client.cursor() == Some(dropped_seq) {
@@ -280,7 +280,7 @@ async fn cursor_advances_past_silently_dropped_frames() {
         );
         tokio::select! {
             _ = stream.next() => {}
-            _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+            _ = tokio::task::yield_now() => {}
         }
     }
     assert_eq!(client.cursor(), Some(dropped_seq));

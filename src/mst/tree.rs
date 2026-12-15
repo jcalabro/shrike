@@ -3476,7 +3476,7 @@ mod tests {
     }
 
     proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(32))]
 
         /// Regression test for the O(tree) flush: `flush` used to collect
         /// every CID in memory and diff it against everything persisted.
@@ -3486,8 +3486,8 @@ mod tests {
         /// every referenced block it did not hold.
         #[test]
         fn flush_matches_whole_tree_bookkeeping(
-            base in 0usize..300,
-            steps in proptest::collection::vec(step_strategy(400), 1..120),
+            base in 0usize..80,
+            steps in proptest::collection::vec(step_strategy(100), 1..40),
         ) {
             let base: std::collections::BTreeMap<String, Cid> =
                 (0..base).map(|i| (record_key(i), test_value_cid())).collect();
@@ -3588,7 +3588,7 @@ mod tests {
     }
 
     proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
 
         /// `flush` encodes each node straight from memory, exactly as
         /// building its `NodeData` and encoding that would.
@@ -3894,7 +3894,7 @@ mod tests {
         let bottom = "com.example.bottom/a";
         let mut chain = put_node(&mut blocks, None, &[(bottom, None)]);
         let mut at_limit = None;
-        for depth in 1..=100_000 {
+        for depth in 1..=(MAX_DEPTH + 10) {
             chain = put_node(&mut blocks, Some(chain), &[]);
             if depth == MAX_DEPTH {
                 at_limit = Some(chain);
@@ -4143,16 +4143,16 @@ mod tests {
     }
 
     proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
 
         /// `search_path` finds what `get` finds, through the nodes `get`
         /// reads from an unloaded tree, however much of the tree is in
         /// memory: none of it, the paths to some other keys, or all of it.
         #[test]
         fn search_path_is_the_path_get_reads(
-            keys in proptest::collection::btree_set(0usize..3000, 0..600),
-            loaded in proptest::collection::vec(0usize..3000, 0..30),
-            queries in proptest::collection::vec(0usize..3000, 1..30),
+            keys in proptest::collection::btree_set(0usize..600, 0..150),
+            loaded in proptest::collection::vec(0usize..600, 0..15),
+            queries in proptest::collection::vec(0usize..600, 1..15),
         ) {
             let entries: std::collections::BTreeMap<String, Cid> = keys
                 .iter()

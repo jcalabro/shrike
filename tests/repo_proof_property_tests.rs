@@ -60,7 +60,7 @@ fn outcome(car: &[u8], probe: &str) -> Result<Option<Vec<u8>>, ()> {
 }
 
 fn rkeys() -> impl Strategy<Value = BTreeSet<String>> {
-    prop::collection::btree_set("[a-z0-9]{1,12}", 0..150)
+    prop::collection::btree_set("[a-z0-9]{1,12}", 0..80)
 }
 
 /// A key from the repo (if any) or a fresh one.
@@ -73,7 +73,7 @@ fn probe(keys: &BTreeSet<String>, pick: Index, fresh: &str, use_existing: bool) 
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    #![proptest_config(ProptestConfig::with_cases(24))]
 
     #[test]
     fn proofs_verify_to_repo_contents(

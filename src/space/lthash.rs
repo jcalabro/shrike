@@ -270,18 +270,82 @@ mod tests {
         }
     }
 
+    fn fill_from_seed(mut seed: u64) -> [u8; LTHASH_STATE_SIZE] {
+        let mut out = [0u8; LTHASH_STATE_SIZE];
+        for chunk in out.chunks_exact_mut(8) {
+            seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^= z >> 31;
+            chunk.copy_from_slice(&z.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn swar_matches_scalar_exhaustive_lane_boundaries() {
+        const BOUNDARY: &[u16] = &[
+            0x0000, 0x0001, 0x00ff, 0x0100, 0x7fff, 0x8000, 0xfeff, 0xff00, 0xfffe, 0xffff,
+        ];
+        // Pack every pair of boundary u16 values across all four lanes of each
+        // u64 word to exercise every carry/borrow boundary in one pass.
+        let mut s_swar = [0u8; LTHASH_STATE_SIZE];
+        let mut b = [0u8; LTHASH_STATE_SIZE];
+        let mut lane = 0usize;
+        for &x in BOUNDARY {
+            for &y in BOUNDARY {
+                for shift in 0..4 {
+                    let idx = ((lane + shift) % (LTHASH_STATE_SIZE / 2)) * 2;
+                    s_swar[idx..idx + 2].copy_from_slice(&x.to_le_bytes());
+                    b[idx..idx + 2].copy_from_slice(&y.to_le_bytes());
+                }
+                lane += 1;
+            }
+        }
+        for add in [true, false] {
+            let mut got = s_swar;
+            let mut want = s_swar;
+            if add {
+                mix_lanes::<true>(&mut got, &b);
+            } else {
+                mix_lanes::<false>(&mut got, &b);
+            }
+            mix_scalar(&mut want, &b, add);
+            assert_eq!(got, want, "add={add}");
+        }
+    }
+
+    fn boundary_u16() -> impl Strategy<Value = u16> {
+        prop_oneof![
+            Just(0x0000u16),
+            Just(0x0001u16),
+            Just(0x00ffu16),
+            Just(0x0100u16),
+            Just(0x7fffu16),
+            Just(0x8000u16),
+            Just(0xfffeu16),
+            Just(0xffffu16),
+            any::<u16>(),
+        ]
+    }
+
     proptest! {
         #[test]
         fn swar_matches_scalar_across_lane_boundaries(
-            init in prop::collection::vec(prop_oneof![Just(0x00u8), Just(0x01u8), Just(0x7fu8), Just(0x80u8), Just(0xffu8), any::<u8>()], 2048..=2048),
-            delta in prop::collection::vec(prop_oneof![Just(0x00u8), Just(0x01u8), Just(0x7fu8), Just(0x80u8), Just(0xffu8), any::<u8>()], 2048..=2048),
+            init_seed in any::<u64>(),
+            delta_seed in any::<u64>(),
+            overrides in prop::collection::vec((0..(LTHASH_STATE_SIZE / 2), boundary_u16(), boundary_u16()), 0..16),
             add in any::<bool>(),
         ) {
-            let mut s_swar = [0u8; LTHASH_STATE_SIZE];
-            s_swar.copy_from_slice(&init);
+            let mut s_swar = fill_from_seed(init_seed);
+            let mut b = fill_from_seed(delta_seed);
+            for (lane, x, y) in overrides {
+                let off = lane * 2;
+                s_swar[off..off + 2].copy_from_slice(&x.to_le_bytes());
+                b[off..off + 2].copy_from_slice(&y.to_le_bytes());
+            }
             let mut s_scalar = s_swar;
-            let mut b = [0u8; LTHASH_STATE_SIZE];
-            b.copy_from_slice(&delta);
 
             if add {
                 mix_lanes::<true>(&mut s_swar, &b);

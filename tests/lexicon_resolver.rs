@@ -43,7 +43,7 @@ enum Canned {
     Chunked(Vec<u8>),
     Status(u16, String),
     Redirect(String),
-    Slow(Duration),
+    Hang(Arc<tokio::sync::Notify>),
 }
 
 #[derive(Default)]
@@ -114,9 +114,9 @@ async fn get_record(
             (StatusCode::from_u16(code).unwrap(), body).into_response()
         }
         Some(Canned::Redirect(to)) => (StatusCode::FOUND, [(header::LOCATION, to)]).into_response(),
-        Some(Canned::Slow(delay)) => {
-            tokio::time::sleep(delay).await;
-            StatusCode::OK.into_response()
+        Some(Canned::Hang(hit)) => {
+            hit.notify_one();
+            std::future::pending::<Response>().await
         }
         None => (
             StatusCode::BAD_REQUEST,
@@ -239,17 +239,26 @@ impl Account {
         })
     }
 
-    /// Write `record` to the lexicon schema collection at `rkey` and commit.
-    fn put(&mut self, rkey: &str, record: Value) -> Cid {
+    /// Stage `record` without committing (call [`Self::commit`] after a batch).
+    fn stage(&mut self, rkey: &str, record: Value) -> Cid {
         let bytes =
             shrike::cbor::json::json_to_drisl(&record, shrike::cbor::json::Integers::Safe).unwrap();
         let col = Nsid::try_from("com.atproto.lexicon.schema").unwrap();
         let rk = RecordKey::try_from(rkey).unwrap();
-        let cid = match self.repo.get(&col, &rk).unwrap() {
+        match self.repo.get(&col, &rk).unwrap() {
             Some(_) => self.repo.update(&col, &rk, &bytes).unwrap(),
             None => self.repo.create(&col, &rk, &bytes).unwrap(),
-        };
+        }
+    }
+
+    fn commit(&mut self) {
         self.repo.commit(&self.key).unwrap();
+    }
+
+    /// Write `record` to the lexicon schema collection at `rkey` and commit.
+    fn put(&mut self, rkey: &str, record: Value) -> Cid {
+        let cid = self.stage(rkey, record);
+        self.commit();
         cid
     }
 
@@ -394,18 +403,20 @@ async fn resolves_despite_missing_at_handle() {
 async fn resolves_large_repo_and_tolerates_chunked_responses() {
     let (net, mut alice) = alice_net("example.alice.name1").await;
     for i in 0..300 {
-        alice.put(
+        alice.stage(
             &format!("example.alice.n{i:03}"),
             lexicon_doc(&format!("example.alice.n{i:03}")),
         );
     }
+    alice.commit();
+    let resolver = net.resolver();
     for rkey in [
         "example.alice.n000",
         "example.alice.n150",
         "example.alice.n299",
     ] {
         net.can(&alice.did, rkey, Canned::Chunked(alice.proof(rkey)));
-        let got = net.resolver().get(&nsid(rkey)).await.unwrap();
+        let got = resolver.get(&nsid(rkey)).await.unwrap();
         assert_eq!(got.schema.id, rkey);
     }
 }
@@ -944,14 +955,14 @@ async fn reports_http_errors() {
         ),
         (404, "x".repeat(100_000), false),
     ];
+    let resolver = net.resolver();
     for (status, body, transient) in cases {
         net.can(
             &alice.did,
             "example.alice.name1",
             Canned::Status(status, body.clone()),
         );
-        let err = net
-            .resolver()
+        let err = resolver
             .get(&nsid("example.alice.name1"))
             .await
             .unwrap_err();
@@ -977,21 +988,26 @@ async fn reports_http_errors() {
 #[tokio::test]
 async fn times_out_slow_pds() {
     let (net, alice) = alice_net("example.alice.name1").await;
+    let pds_hit = Arc::new(tokio::sync::Notify::new());
     net.can(
         &alice.did,
         "example.alice.name1",
-        Canned::Slow(Duration::from_secs(10)),
+        Canned::Hang(Arc::clone(&pds_hit)),
     );
-    let start = std::time::Instant::now();
+    // Pause Tokio time once the hanging request reaches the PDS so reqwest's
+    // timeout fires immediately without a wall-clock sleep.
+    tokio::spawn(async move {
+        pds_hit.notified().await;
+        tokio::time::pause();
+    });
     let err = net
         .resolver()
-        .with_timeout(Duration::from_millis(200))
+        .with_timeout(Duration::from_secs(10))
         .get(&nsid("example.alice.name1"))
         .await
         .unwrap_err();
     assert!(matches!(err, LexiconResolveError::Http { .. }), "{err:?}");
     assert!(err.is_transient());
-    assert!(start.elapsed() < Duration::from_secs(5));
 }
 
 // ---------------------------------------------------------------------------

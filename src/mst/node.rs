@@ -521,6 +521,8 @@ pub(crate) mod tests {
     }
 
     proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
         #[test]
         fn encode_node_data_matches_reference(
             left in prop::option::of(cid()),

@@ -33,7 +33,7 @@
 
 mod hooks;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::cbor::{Cid, Codec};
@@ -176,10 +176,10 @@ impl LexiconResolveError {
 /// # }
 /// ```
 pub struct LexiconResolver {
-    directory: Arc<Directory>,
-    txt: Arc<dyn TxtResolver>,
+    directory: OnceLock<Arc<Directory>>,
+    txt: OnceLock<Arc<dyn TxtResolver>>,
     hooks: Arc<dyn LexiconResolverHooks>,
-    http: reqwest::Client,
+    http: OnceLock<reqwest::Client>,
     address_policy: AddressPolicy,
     timeout: Duration,
     max_proof_bytes: usize,
@@ -191,25 +191,39 @@ impl LexiconResolver {
     pub fn new() -> Self {
         let address_policy = AddressPolicy::default();
         LexiconResolver {
-            directory: Arc::new(Directory::new()),
-            txt: Arc::new(SystemTxtResolver::new()),
+            directory: OnceLock::new(),
+            txt: OnceLock::new(),
             hooks: Arc::new(MemoryLexiconCache::new()),
-            http: crate::outbound::hardened_client_with_timeout(address_policy, DEFAULT_TIMEOUT),
+            http: OnceLock::new(),
             address_policy,
             timeout: DEFAULT_TIMEOUT,
             max_proof_bytes: DEFAULT_MAX_PROOF_BYTES,
         }
     }
 
+    fn directory(&self) -> &Arc<Directory> {
+        self.directory.get_or_init(|| Arc::new(Directory::new()))
+    }
+
+    fn txt(&self) -> &Arc<dyn TxtResolver> {
+        self.txt.get_or_init(|| Arc::new(SystemTxtResolver::new()))
+    }
+
+    fn http(&self) -> &reqwest::Client {
+        self.http.get_or_init(|| {
+            crate::outbound::hardened_client_with_timeout(self.address_policy, self.timeout)
+        })
+    }
+
     /// Resolve DIDs through `directory` (and share its DID document cache).
     pub fn with_directory(mut self, directory: Arc<Directory>) -> Self {
-        self.directory = directory;
+        self.directory = OnceLock::from(directory);
         self
     }
 
     /// Query `_lexicon` TXT records through `txt`.
     pub fn with_txt_resolver(mut self, txt: Arc<dyn TxtResolver>) -> Self {
-        self.txt = txt;
+        self.txt = OnceLock::from(txt);
         self
     }
 
@@ -225,14 +239,14 @@ impl LexiconResolver {
     /// network you trust. The [`Directory`] has its own policy.
     pub fn with_address_policy(mut self, policy: AddressPolicy) -> Self {
         self.address_policy = policy;
-        self.http = crate::outbound::hardened_client_with_timeout(policy, self.timeout);
+        self.http = OnceLock::new();
         self
     }
 
     /// Set the total timeout for the record fetch (default 30 seconds).
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
-        self.http = crate::outbound::hardened_client_with_timeout(self.address_policy, timeout);
+        self.http = OnceLock::new();
         self
     }
 
@@ -258,7 +272,7 @@ impl LexiconResolver {
     pub async fn resolve_authority(&self, nsid: &Nsid) -> Result<Did, LexiconResolveError> {
         let result = match self.hooks.on_resolve_authority(nsid).await {
             Some(did) => Ok((did, ResolutionSource::Hook)),
-            None => resolve_lexicon_authority(&*self.txt, nsid)
+            None => resolve_lexicon_authority(&**self.txt(), nsid)
                 .await
                 .map(|did| (did, ResolutionSource::Network))
                 .map_err(|source| LexiconResolveError::Authority {
@@ -322,7 +336,7 @@ impl LexiconResolver {
         did: &Did,
         nsid: &Nsid,
     ) -> Result<FetchedRecord, LexiconResolveError> {
-        let identity = self.directory.lookup_did(did).await.map_err(|source| {
+        let identity = self.directory().lookup_did(did).await.map_err(|source| {
             LexiconResolveError::Identity {
                 did: did.clone(),
                 source,
@@ -340,7 +354,7 @@ impl LexiconResolver {
             uri: uri.clone(),
             message: e.to_string(),
         };
-        let resp = crate::outbound::apply_user_agent(self.http.get(url))
+        let resp = crate::outbound::apply_user_agent(self.http().get(url))
             .header(reqwest::header::ACCEPT, "application/vnd.ipld.car")
             .send()
             .await

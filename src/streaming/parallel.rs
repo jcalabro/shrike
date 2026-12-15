@@ -306,10 +306,23 @@ mod tests {
 
     #[tokio::test]
     async fn preserves_same_key_order() {
-        let (sched, mut results) = Scheduler::<u8, usize>::new(4, 0, 256, |w| async move {
-            // Jitter so out-of-order completion would surface if ordering broke.
-            tokio::time::sleep(Duration::from_millis((w % 3) as u64)).await;
-            w
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let in_flight2 = Arc::clone(&in_flight);
+        let (sched, mut results) = Scheduler::<u8, usize>::new(4, 0, 256, move |w| {
+            let in_flight = Arc::clone(&in_flight2);
+            async move {
+                assert_eq!(
+                    in_flight.fetch_add(1, Ordering::SeqCst),
+                    0,
+                    "same-key work must not run concurrently"
+                );
+                // Varying yields so out-of-order completion would surface if ordering broke.
+                for _ in 0..(w % 3) {
+                    tokio::task::yield_now().await;
+                }
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+                w
+            }
         });
         for i in 0..100usize {
             assert!(matches!(sched.add_work(7, i).await, AddOutcome::Queued));

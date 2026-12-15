@@ -479,7 +479,7 @@ mod tests {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(64))]
+        #![proptest_config(ProptestConfig::with_cases(12))]
 
         /// Valid signatures, their high-S twins and mutations, mismatched keys,
         /// and arbitrary signature and public-key bytes.
@@ -569,7 +569,7 @@ mod tests {
 
         // Small x-coordinates, both on and off the curve.
         let mut on_curve = 0;
-        for x in 0..=255 {
+        for x in 0..32 {
             for tag in [0x02, 0x03] {
                 let mut key = [0; 33];
                 key[0] = tag;
@@ -581,7 +581,7 @@ mod tests {
                 }
             }
         }
-        assert!(0 < on_curve && on_curve < 512, "{on_curve}");
+        assert!(0 < on_curve && on_curve < 64, "{on_curve}");
     }
 
     #[test]

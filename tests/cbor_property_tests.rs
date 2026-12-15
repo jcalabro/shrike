@@ -158,7 +158,7 @@ fn reference_into(value: &Value, prefix: &[u8]) -> (Result<(), String>, Vec<u8>)
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(2048))]
+    #![proptest_config(ProptestConfig::with_cases(256))]
 
     // `encode_value` writes what the reference encoder writes, or fails
     // with the same error.

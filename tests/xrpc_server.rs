@@ -344,37 +344,58 @@ async fn procedures_text_bytes_and_json() {
 }
 
 /// Sets a flag when dropped, to observe handler cancellation.
-struct DropFlag(Arc<AtomicBool>);
+#[derive(Default, Clone)]
+struct Flag {
+    set: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+}
 
-impl Drop for DropFlag {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
+impl Flag {
+    fn set(&self) {
+        self.set.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    fn is_set(&self) -> bool {
+        self.set.load(Ordering::SeqCst)
+    }
+
+    async fn wait(&self) -> bool {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let notified = self.notify.notified();
+                if self.is_set() {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .is_ok()
     }
 }
 
-async fn wait_for(flag: &AtomicBool) -> bool {
-    for _ in 0..200 {
-        if flag.load(Ordering::SeqCst) {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+struct DropFlag(Flag);
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.set();
     }
-    false
 }
 
 #[tokio::test]
 async fn queries_are_cancelled_when_the_client_disconnects() {
-    let started = Arc::new(AtomicBool::new(false));
-    let dropped = Arc::new(AtomicBool::new(false));
-    let finished = Arc::new(AtomicBool::new(false));
+    let started = Flag::default();
+    let dropped = Flag::default();
+    let finished = Flag::default();
     let (s, d, f) = (started.clone(), dropped.clone(), finished.clone());
     let server = Server::new().query("io.example.slow", move |_: Value, _ctx| {
         let (s, d, f) = (s.clone(), d.clone(), f.clone());
         async move {
             let _guard = DropFlag(d);
-            s.store(true, Ordering::SeqCst);
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            f.store(true, Ordering::SeqCst);
+            s.set();
+            std::future::pending::<()>().await;
+            f.set();
             Ok(())
         }
     });
@@ -385,28 +406,42 @@ async fn queries_are_cancelled_when_the_client_disconnects() {
         .write_all(b"GET /xrpc/io.example.slow HTTP/1.1\r\nhost: x\r\n\r\n")
         .await
         .unwrap();
-    assert!(wait_for(&started).await);
+    assert!(started.wait().await);
     drop(stream);
-    assert!(wait_for(&dropped).await, "query handler was not cancelled");
-    assert!(!finished.load(Ordering::SeqCst));
+    assert!(dropped.wait().await, "query handler was not cancelled");
+    assert!(!finished.is_set());
 }
 
 #[tokio::test]
 async fn procedures_complete_when_the_client_disconnects() {
-    let started = Arc::new(AtomicBool::new(false));
-    let finished = Arc::new(AtomicBool::new(false));
-    let (s, f) = (started.clone(), finished.clone());
+    let started = Flag::default();
+    let disconnected = Flag::default();
+    let finished = Flag::default();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (s, f, r) = (started.clone(), finished.clone(), release.clone());
     let server = Server::new().procedure("io.example.write", move |_: Value, _ctx| {
-        let (s, f) = (s.clone(), f.clone());
+        let (s, f, r) = (s.clone(), f.clone(), r.clone());
         async move {
-            s.store(true, Ordering::SeqCst);
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            f.store(true, Ordering::SeqCst);
+            s.set();
+            r.notified().await;
+            f.set();
             Ok(())
         }
     });
-    let base = serve(server).await;
-    let addr = base.trim_start_matches("http://").to_owned();
+    let d = disconnected.clone();
+    let router = server.into_router().layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            let d = d.clone();
+            async move {
+                let _guard = DropFlag(d);
+                next.run(req).await
+            }
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await });
+
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     stream
         .write_all(
@@ -414,9 +449,15 @@ async fn procedures_complete_when_the_client_disconnects() {
         )
         .await
         .unwrap();
-    assert!(wait_for(&started).await);
+    assert!(started.wait().await);
     drop(stream);
-    assert!(wait_for(&finished).await, "procedure was abandoned");
+    assert!(
+        disconnected.wait().await,
+        "server did not observe client disconnect"
+    );
+    assert!(!finished.is_set());
+    release.notify_one();
+    assert!(finished.wait().await, "procedure was abandoned");
 }
 
 // ---------------------------------------------------------------------------
@@ -2306,8 +2347,9 @@ mod rate_limits {
     }
 
     async fn parallel(base: &str, n: usize, bypass: bool) -> (usize, usize) {
+        let http = client();
         let calls = (0..n).map(|_| {
-            let mut req = client().get(format!("{base}/xrpc/io.example.noLimit"));
+            let mut req = http.get(format!("{base}/xrpc/io.example.noLimit"));
             if bypass {
                 req = req.header("X-RateLimit-Bypass", "bypass");
             }
@@ -2490,7 +2532,7 @@ mod subscriptions {
 
     #[derive(Default, Clone)]
     struct Probes {
-        dropped: Arc<AtomicBool>,
+        dropped: Flag,
         polled_after_error: Arc<AtomicBool>,
         errors: Arc<Mutex<Vec<String>>>,
     }
@@ -2551,7 +2593,7 @@ mod subscriptions {
                             Ok(futures::stream::unfold(
                                 (guard, 0u64),
                                 |(guard, i)| async move {
-                                    tokio::time::sleep(Duration::from_millis(5)).await;
+                                    tokio::task::yield_now().await;
                                     Some((
                                         Ok(Frame::message("#tick", Vec::from([0xa0]))),
                                         (guard, i + 1),
@@ -2891,10 +2933,10 @@ mod subscriptions {
             let msg = ws.next().await.unwrap().unwrap();
             assert!(matches!(msg, Message::Binary(_)));
         }
-        assert!(!probes.dropped.load(Ordering::SeqCst));
+        assert!(!probes.dropped.is_set());
         ws.close(None).await.unwrap();
         drop(ws);
-        assert!(wait_for(&probes.dropped).await, "stream was not dropped");
+        assert!(probes.dropped.wait().await, "stream was not dropped");
 
         // An abrupt TCP drop (no close frame) is noticed too.
         let probes = Probes::default();
@@ -2904,7 +2946,7 @@ mod subscriptions {
             .unwrap();
         ws.next().await.unwrap().unwrap();
         drop(ws);
-        assert!(wait_for(&probes.dropped).await, "stream was not dropped");
+        assert!(probes.dropped.wait().await, "stream was not dropped");
     }
 
     #[tokio::test]
