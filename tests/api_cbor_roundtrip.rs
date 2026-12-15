@@ -436,3 +436,140 @@ fn union_cbor_accepts_explicit_hash_main_type_alias() {
         "explicit #main must decode to EmbedImages over CBOR"
     );
 }
+
+/// A `#commit` as encoded by indigo's cbor-gen types, with one blob CID (sha256
+/// DRISL of "b") and the commit CID (sha256 DRISL of "a"). Shared with atmos.
+const COMMIT_WITH_BLOBS: &str = "ab636f707380637265766d336c33716f32767574737732626373657101647265706f6b6469643a706c633a6162636474696d657818323032362d31322d31345430303a30303a30302e3030305a65626c6f627381d82a582500017112203e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d6573696e6365f666626c6f636b73410166636f6d6d6974d82a58250001711220ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb66726562617365f466746f6f426967f4";
+
+fn hex_decode(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// Replace the `blobs` value of a decoded `#commit` map and re-encode it.
+fn commit_with_blobs_value(blobs: shrike::cbor::Value<'_>) -> Vec<u8> {
+    use shrike::cbor::{Value, decode, encode_value};
+    let golden = hex_decode(COMMIT_WITH_BLOBS);
+    let Value::Map(mut fields) = decode(&golden).unwrap() else {
+        panic!("map")
+    };
+    fields.iter_mut().find(|(k, _)| *k == "blobs").unwrap().1 = blobs;
+    encode_value(&Value::Map(fields)).unwrap()
+}
+
+/// `#commit.blobs` is an array of cid-link. Every element must survive CBOR
+/// decode (owned and view), re-encode byte-for-byte, and round-trip JSON.
+#[test]
+fn commit_blobs_cid_link_array_roundtrip() {
+    use shrike::api::com::atproto::{SyncSubscribeReposCommit, SyncSubscribeReposCommitCborView};
+    use shrike::cbor::{Cid, Codec};
+
+    let golden = hex_decode(COMMIT_WITH_BLOBS);
+    let blob_cid = Cid::compute(Codec::Drisl, b"b").to_string();
+
+    let commit = SyncSubscribeReposCommit::from_cbor(&golden).unwrap();
+    assert_eq!(commit.blobs.len(), 1);
+    assert_eq!(commit.blobs[0].link, blob_cid);
+    assert_eq!(
+        commit.to_cbor().unwrap(),
+        golden,
+        "re-encode must match indigo"
+    );
+
+    let view = SyncSubscribeReposCommitCborView::from_cbor(&golden).unwrap();
+    let owned = view.to_owned().unwrap();
+    assert_eq!(owned.blobs.len(), 1);
+    assert_eq!(owned.blobs[0].link, blob_cid);
+    assert_eq!(owned.to_cbor().unwrap(), golden);
+
+    let json = serde_json::to_string(&commit).unwrap();
+    assert!(
+        json.contains(&format!(r#""blobs":[{{"$link":"{blob_cid}"}}]"#)),
+        "json: {json}"
+    );
+    let from_json: SyncSubscribeReposCommit = serde_json::from_str(&json).unwrap();
+    assert_eq!(from_json.blobs.len(), 1);
+    assert_eq!(from_json.blobs[0].link, blob_cid);
+    assert_eq!(from_json.to_cbor().unwrap(), golden);
+}
+
+/// Multiple blobs keep their order, including through the extra_cbor
+/// encode path taken when unknown fields are preserved.
+#[test]
+fn commit_blobs_multiple_elements_and_unknown_fields_roundtrip() {
+    use shrike::api::com::atproto::SyncSubscribeReposCommit;
+    use shrike::cbor::{Cid, Codec, Value, decode, encode_value};
+
+    let cids: Vec<Cid> = [&b"b"[..], b"c", b"d"]
+        .iter()
+        .map(|d| Cid::compute(Codec::Raw, d))
+        .collect();
+    let bytes =
+        commit_with_blobs_value(Value::Array(cids.iter().copied().map(Value::Cid).collect()));
+
+    let commit = SyncSubscribeReposCommit::from_cbor(&bytes).unwrap();
+    let links: Vec<_> = commit.blobs.iter().map(|l| l.link.clone()).collect();
+    let want: Vec<_> = cids.iter().map(Cid::to_string).collect();
+    assert_eq!(links, want);
+    assert_eq!(commit.to_cbor().unwrap(), bytes);
+
+    // An unknown field forces the slow (sorted pairs) encode path.
+    let Value::Map(mut fields) = decode(&bytes).unwrap() else {
+        panic!("map")
+    };
+    fields.push(("zzFuture", Value::Unsigned(7)));
+    let with_extra = encode_value(&Value::Map(fields)).unwrap();
+    let commit = SyncSubscribeReposCommit::from_cbor(&with_extra).unwrap();
+    assert!(!commit.extra_cbor.is_empty());
+    let links: Vec<_> = commit.blobs.iter().map(|l| l.link.clone()).collect();
+    assert_eq!(links, want);
+    assert_eq!(commit.to_cbor().unwrap(), with_extra);
+
+    // An empty array round-trips as an empty array.
+    let empty = commit_with_blobs_value(Value::Array(Vec::new()));
+    let commit = SyncSubscribeReposCommit::from_cbor(&empty).unwrap();
+    assert!(commit.blobs.is_empty());
+    assert_eq!(commit.to_cbor().unwrap(), empty);
+}
+
+/// `blobs` elements that are not CIDs, or a `blobs` that is not an array, are
+/// rejected rather than silently dropped, by both decoders.
+#[test]
+fn commit_blobs_rejects_non_cid_elements() {
+    use shrike::api::com::atproto::{SyncSubscribeReposCommit, SyncSubscribeReposCommitCborView};
+    use shrike::cbor::{Cid, Codec, Value};
+
+    let cid = Cid::compute(Codec::Raw, b"b");
+    for blobs in [
+        Value::Array(vec![Value::Text("bafkreib")]),
+        Value::Array(vec![Value::Cid(cid), Value::Bytes(&[1, 2, 3])]),
+        Value::Array(vec![Value::Map(vec![("$link", Value::Cid(cid))])]),
+        Value::Array(vec![Value::Null]),
+        Value::Cid(cid),
+        Value::Null,
+    ] {
+        let bytes = commit_with_blobs_value(blobs.clone());
+        assert!(
+            SyncSubscribeReposCommit::from_cbor(&bytes).is_err(),
+            "owned decode accepted blobs = {blobs:?}"
+        );
+        assert!(
+            SyncSubscribeReposCommitCborView::from_cbor(&bytes)
+                .and_then(|v| v.to_owned())
+                .is_err(),
+            "view decode accepted blobs = {blobs:?}"
+        );
+    }
+}
+
+/// Encoding a `blobs` entry that is not a valid CID is an error, never an
+/// array header with a missing element.
+#[test]
+fn commit_blobs_encode_rejects_invalid_cid_string() {
+    use shrike::api::com::atproto::SyncSubscribeReposCommit;
+    let mut commit = SyncSubscribeReposCommit::from_cbor(&hex_decode(COMMIT_WITH_BLOBS)).unwrap();
+    commit.blobs[0].link = "not-a-cid".into();
+    assert!(commit.to_cbor().is_err());
+}

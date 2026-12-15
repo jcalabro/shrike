@@ -1889,4 +1889,63 @@ mod tests {
             "code:\n{code}"
         );
     }
+
+    /// Arrays of `cid-link` and `blob` must encode and decode every element.
+    /// No pinned lexicon has a `blob` array, so this is its only coverage.
+    #[test]
+    fn cid_link_and_blob_arrays_encode_and_decode_elements() {
+        let schema: shrike::lexicon::Schema = serde_json::from_str(
+            r##"{
+                "lexicon": 1,
+                "id": "com.example.linkArrays",
+                "defs": {
+                    "main": {
+                        "type": "object",
+                        "required": ["links", "blobs"],
+                        "properties": {
+                            "links": {"type": "array", "items": {"type": "cid-link"}},
+                            "blobs": {"type": "array", "items": {"type": "blob"}}
+                        }
+                    }
+                }
+            }"##,
+        )
+        .unwrap();
+        let cfg = Config {
+            packages: vec![PackageConfig {
+                prefix: "com.example".to_string(),
+                module: "com::example".to_string(),
+                out_dir: "src/api/com/example".to_string(),
+            }],
+        };
+        let mut schemas = HashMap::new();
+        schemas.insert(schema.id.clone(), schema);
+        let schema = &schemas["com.example.linkArrays"];
+        let ctx = GenContext {
+            schema,
+            cfg: &cfg,
+            schemas: &schemas,
+            caller_module: "crate::api::com::example",
+        };
+        let shrike::lexicon::Def::Object(object) = &schema.defs["main"] else {
+            panic!("expected object definition");
+        };
+
+        let code = gen_cbor_impl(&ctx, "LinkArrays", object).unwrap();
+
+        for expected in [
+            // Encode: both the canonical fast path and the extra_cbor slow path.
+            "encode_array_header(self.links.len() as u64)",
+            "encode_array_header(self.blobs.len() as u64)",
+            "encode_cid(&cid)",
+            "item.encode_cbor(buf)",
+            "item.encode_cbor(&mut vbuf)",
+            // Decode: elements are pushed, and the wrong element type is an error.
+            "field_links.push(crate::api::CidLink",
+            "field_blobs.push(crate::api::Blob::decode_cbor(&mut dec)?)",
+            "expected CID in array",
+        ] {
+            assert!(code.contains(expected), "missing {expected:?} in:\n{code}");
+        }
+    }
 }
