@@ -19,6 +19,7 @@ pub(crate) fn unix_time_millis() -> u64 {
 }
 
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
+#[cfg(feature = "syntax")]
 pub(crate) fn unix_time_millis() -> u64 {
     let millis = js_sys::Date::now();
     if millis.is_finite() && millis > 0.0 {
@@ -43,6 +44,7 @@ pub(crate) fn unix_time_micros() -> u64 {
 }
 
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
+#[cfg(feature = "syntax")]
 pub(crate) fn unix_time_micros() -> u64 {
     unix_time_millis().saturating_mul(1_000)
 }

@@ -24,9 +24,11 @@ wasm:
     wasm-pack build wasm --target web --release --out-dir pkg
     gzip -9 -k -f wasm/pkg/shrike_wasm_bg.wasm
 
-# Type-check the complete browser-safe Shrike feature set.
+# Type-check the complete browser-safe Shrike feature set, then the repo tree and
+# archive alone, which bring none of the browser dependencies.
 wasm-check:
     cargo check -p shrike-wasm --target wasm32-unknown-unknown
+    cargo check -p shrike --target wasm32-unknown-unknown --no-default-features --features mst,car
 
 # Run the platform-independent binding tests in wasm-bindgen's Node runner.
 test-wasm:
